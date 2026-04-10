@@ -8,8 +8,15 @@
 
 # Node
 /node_modules
+node_modules/
 npm-debug.log
 yarn-error.log
+
+# Desktop Electron build artifacts
+desktop/node_modules/
+desktop/jre/
+desktop/dist/
+dist-app/
 
 # IDEs and editors
 .idea/

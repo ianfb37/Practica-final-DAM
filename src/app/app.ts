@@ -21,7 +21,7 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
   @ViewChild('gameCanvas') canvasRef!: ElementRef<HTMLCanvasElement>;
   private ctx!: CanvasRenderingContext2D;
   private animFrameId = 0;
-  private state!: GameState;
+  public state!: GameState;
 
   // Lobby State
   playerName = signal('');
@@ -38,12 +38,34 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
   winner = signal<City | null>(null);
   canDefend = signal<boolean>(false);
   
+  // Roulette signals
+  rouletteVisible = signal(false);
+  roulettePlayer = signal('');
+  rouletteSkillIndex = signal(-1);
+  rouletteDisplaySkill = signal('');
+  
+  // Shop signals
+  showShop = signal(false);
+  
+  public readonly skillNames = [
+    'Sentry Drone (Auto-DEF)',
+    'Emergency Air-Drop',
+    'Nuclear Charge (Big Boom)',
+    'Stealth Flight (Hidden)',
+    'EMP Pulse (Block Enemy)',
+    'Ammo Sabotage',
+    'Hyper-Sonic Missile',
+    'Mirror Strike (Double!)'
+  ];
+  
   private mouseX = 0;
   private mouseY = 0;
-  private worldMapPath: Path2D | null = null;
+  private continentPaths: Path2D[] = [];
   private defenseUsed = false;
   private firingComplete = false;
   private defenseTimeout: any = null;
+  private lastFrameTime = 0;
+  private screenShake = 0;
 
   // Auth & Leaderboard State
   authUsername = signal('');
@@ -73,6 +95,20 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
   allPlayersReady = computed(() => {
     const players = this.roomPlayers();
     return players.length >= 2 && players.every(p => p.continentIndex >= 0);
+  });
+
+  winBonus = computed(() => {
+    const w = this.winner();
+    const currentUser = this.authService.currentUser();
+    if (!w || !currentUser) return 0;
+    
+    // Check if the winner's city ID belongs to the current user
+    const winnerPlayer = this.roomPlayers().find(p => p.cityId === w.id);
+    return winnerPlayer?.name === currentUser ? 100 : 0;
+  });
+
+  totalEarnings = computed(() => {
+    return this.winBonus() + (this.state?.lootEarned || 0);
   });
 
   isContinentTaken(index: number): boolean {
@@ -110,18 +146,65 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
       this.canDefend.set(true);
       this.defenseUsed = false;
       this.firingComplete = false;
-      this.gameService.launchMissile(this.state, data.fromCityId, data.targetX, data.targetY);
+      
+      const latency = this.wsService.getLatency();
+      const elapsed = data.timestamp ? (Date.now() - (data.timestamp as number) + latency) : 0;
+      
+      this.gameService.launchMissile(this.state, data.fromCityId, data.targetX, data.targetY, elapsed);
+      // Trigger a light shake on launch
+      this.screenShake = 3;
       this.syncSignals();
     });
 
     this.wsService.defenseLaunched$.subscribe(data => {
-      this.gameService.launchDefensiveMissile(this.state, data.fromCityId, data.targetMissileId);
+      const latency = this.wsService.getLatency();
+      const elapsed = data.timestamp ? (Date.now() - (data.timestamp as number) + latency) : 0;
+      
+      this.gameService.launchDefensiveMissile(
+        this.state, 
+        data.fromCityId, 
+        data.targetMissileId, 
+        (data as any).hitSuccess ?? true, 
+        elapsed
+      );
       this.syncSignals();
     });
 
     this.wsService.turnAdvanced$.subscribe(data => {
       this.gameService.advanceTurn(this.state);
       this.syncSignals();
+    });
+
+    this.wsService.skillRoulette$.subscribe(data => {
+      // Find my own assignment to show my roulette animation
+      const myName = this.authService.currentUser();
+      const myAssignment = data.assignments.find((a: any) => a.playerName === myName);
+      
+      if (myAssignment) {
+        this.triggerRouletteAnimation(myAssignment.playerName, myAssignment.skillIndex);
+      }
+
+      // Apply ALL assignments to the underlying game state immediately
+      data.assignments.forEach((a: any) => {
+        const p = this.roomPlayers().find(rp => rp.name === a.playerName);
+        if (p) {
+          this.gameService.applySkill(this.state, p.cityId, a.skillIndex);
+        }
+      });
+      // We don't sync signals here if animation is running, 
+      // triggerRouletteAnimation will sync at the end for the visual 'win'
+    });
+
+    this.wsService.gameOver$.subscribe(data => {
+      if (this.state) {
+        this.state.phase = 'gameover';
+        const winnerCity = this.state.cities.find(c => 
+          this.roomPlayers().find(p => p.cityId === c.id)?.name === data.winnerName
+        );
+        this.winner.set(winnerCity || null);
+        this.syncSignals();
+        this.refreshLeaderboard();
+      }
     });
   }
 
@@ -176,12 +259,10 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     this.authPassword.set((event.target as HTMLInputElement).value); 
   }
 
-  // --- LOBBY ACTIONS ---
   updatePlayerName(event: Event): void {
     this.playerName.set((event.target as HTMLInputElement).value);
   }
 
-  // --- ROOM ACTIONS ---
   updateJoinRoomId(event: Event) {
     this.joinRoomId.set((event.target as HTMLInputElement).value.toUpperCase());
   }
@@ -216,8 +297,9 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     this.resizeCanvas();
     this.loadGeoJson();
 
-    this.state = this.gameService.initGame(canvas.width, canvas.height, players);
+    this.state = this.gameService.initGame(canvas.width, canvas.height, players, this.authService.currentUserStats());
     this.syncSignals();
+    this.lastFrameTime = performance.now();
     this.gameLoop();
   }
 
@@ -228,12 +310,13 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private async loadGeoJson() {
-    if (this.worldMapPath) return;
+    if (this.continentPaths.length > 0) return;
     try {
-      const res = await fetch('/assets/world.geojson');
+      const res = await fetch('/world.geojson?v=' + Date.now());
       const data = await res.json();
       
-      const path = new Path2D();
+      const paths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      
       const project = (lng: number, lat: number) => {
         const x = (lng + 180) * (1200 / 360);
         const y = (90 - lat) * (800 / 180);
@@ -241,27 +324,41 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
       };
 
       data.features.forEach((feature: any) => {
+        const drawRing = (ring: any, p: Path2D) => {
+          for (let i = 0; i < ring.length; i++) {
+            const [px, py] = project(ring[i][0], ring[i][1]);
+            if (i === 0) p.moveTo(px, py);
+            else p.lineTo(px, py);
+          }
+          p.closePath();
+        };
+
+        const coords = feature.geometry.type === 'Polygon' ? 
+          feature.geometry.coordinates[0][0] : 
+          feature.geometry.coordinates[0][0][0];
+        
+        const lng = coords[0];
+        const lat = coords[1];
+        
+        let idx = 1; // Eurasia default
+        if (lng < -30) {
+          idx = lat > 15 ? 0 : 2; // North vs South America
+        } else if (lng < 55 && lat < 38) {
+          idx = 3; // Africa
+        }
+
+        const path = paths[idx];
+
         if (feature.geometry.type === 'Polygon') {
-          feature.geometry.coordinates.forEach((ring: any) => {
-            for (let i = 0; i < ring.length; i++) {
-              const [px, py] = project(ring[i][0], ring[i][1]);
-              if (i === 0) path.moveTo(px, py);
-              else path.lineTo(px, py);
-            }
-          });
+          feature.geometry.coordinates.forEach((ring: any) => drawRing(ring, path));
         } else if (feature.geometry.type === 'MultiPolygon') {
           feature.geometry.coordinates.forEach((polygon: any) => {
-            polygon.forEach((ring: any) => {
-              for (let i = 0; i < ring.length; i++) {
-                const [px, py] = project(ring[i][0], ring[i][1]);
-                if (i === 0) path.moveTo(px, py);
-                else path.lineTo(px, py);
-              }
-            });
+            polygon.forEach((ring: any) => drawRing(ring, path));
           });
         }
       });
-      this.worldMapPath = path;
+
+      this.continentPaths = paths;
     } catch (e) {
       console.warn("Could not load world map geojson", e);
     }
@@ -269,7 +366,16 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
 
   private syncSignals(): void {
     if (!this.state) return;
-    this.cities.set([...this.state.cities]);
+    
+    // Create new city objects to ensure Angular signal reactivity for nested arrays (activeSkills)
+    const freshCities = this.state.cities.map(c => ({
+      ...c,
+      activeSkills: [...c.activeSkills],
+      statusEffects: [...c.statusEffects],
+      buildings: [...c.buildings]
+    }));
+    
+    this.cities.set(freshCities);
     this.gamePhase.set(this.state.phase);
     this.turnNumber.set(this.state.turnNumber);
     this.winner.set(this.state.winner);
@@ -296,8 +402,40 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     if (this.state.phase === 'aiming' && this.isMyTurn()) {
       this.handleAimClick(x, y);
     } else if (this.state.phase === 'defending' && !this.isMyTurn()) {
+      // Check for EMP
+      const myCity = this.state.cities[this.myCityId()];
+      if (myCity.activeSkills.includes('no-defense')) {
+         console.log("Defense blocked by EMP!");
+         return;
+      }
       this.handleDefenseClick(x, y);
     }
+  }
+
+  private triggerRouletteAnimation(playerName: string, index: number) {
+    this.roulettePlayer.set(playerName);
+    this.rouletteSkillIndex.set(index);
+    this.rouletteVisible.set(true);
+
+    let spinCount = 0;
+    const interval = setInterval(() => {
+      this.rouletteDisplaySkill.set(this.skillNames[spinCount % 8]);
+      spinCount++;
+      if (spinCount > 20) {
+        clearInterval(interval);
+        this.rouletteDisplaySkill.set(this.skillNames[index]);
+        
+        // Apply logic after 1.5s delay
+        setTimeout(() => {
+          this.rouletteVisible.set(false);
+          const targetPlayer = this.roomPlayers().find(p => p.name === playerName);
+          if (targetPlayer) {
+            this.gameService.applySkill(this.state, targetPlayer.cityId, index);
+            this.syncSignals();
+          }
+        }, 1500);
+      }
+    }, 100);
   }
 
   onCanvasMouseMove(event: MouseEvent): void {
@@ -346,6 +484,8 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     }
 
     if (closest) {
+      // Launch two interceptors for a better chance (Probabilistic ráfaga)
+      this.wsService.launchDefense(this.currentRoomId(), this.myCityId(), closest.id);
       this.wsService.launchDefense(this.currentRoomId(), this.myCityId(), closest.id);
       this.defenseUsed = true;
     }
@@ -379,7 +519,6 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
         return;
       }
 
-      // Check win condition
       const aliveCities = this.state.cities.filter(c => c.isAlive);
       const aliveWithAmmo = aliveCities.filter(c => c.ammo > 0 || this.state.missiles.some(m => m.fromCityId === c.id));
       
@@ -399,19 +538,22 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
         
         this.winner.set(winnerCity);
         
-        // Trigger WIN recording via host
-        if (winnerCity && this.myCityId() === 0) {
-           const winnerRoomPlayer = this.roomPlayers().find(p => p.cityId === winnerCity!.id);
-           if (winnerRoomPlayer) {
-              this.authService.recordWin(winnerRoomPlayer.name);
+        const myUser = this.authService.currentUser();
+        if (myUser) {
+           // Auth-Gate: Report victory to server only if I am the winner
+           // The server handles recording the win in the DB once.
+           if (winnerCity && this.roomPlayers().find(p => p.cityId === winnerCity!.id)?.name === myUser) {
+              this.wsService.reportVictory(this.currentRoomId(), myUser);
            }
+           
+           // Reward for ALL loot earned during this match (payout is safe to call from client as it sums up)
+           this.authService.recordPayout(myUser, this.state.lootEarned);
         }
         
         this.syncSignals();
         return;
       }
 
-      // Only Host triggers the turn advance
       if (this.myCityId() === 0) {
          const currentTurnIdx = this.state.currentPlayerIndex;
          let next = (currentTurnIdx + 1) % this.state.cities.length;
@@ -429,22 +571,33 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     setTimeout(waitForSettle, 500);
   }
 
-  // ===== Game Loop =====
-  private gameLoop = (): void => {
-    this.update();
-    this.render();
-    this.animFrameId = requestAnimationFrame(this.gameLoop);
-  };
-
-  private update(): void {
-    for (const star of this.state.stars) {
-      star.alpha = 0.3 + 0.7 * Math.abs(Math.sin(Date.now() * star.twinkleSpeed));
-    }
+  private gameLoop(): void {
+    if (this.gamePhase() === 'auth' || this.gamePhase() === 'setup') return;
+    
+    const now = performance.now();
+    const deltaTime = now - this.lastFrameTime;
+    this.lastFrameTime = now;
+    const safeDelta = Math.min(deltaTime, 100);
 
     const hadActiveMissiles = this.state.missiles.some(m => m.active && !m.isDefensive);
-    this.gameService.updateMissiles(this.state);
-    this.gameService.updateExplosions(this.state);
+    const prevExplosionCount = this.state.explosions.length;
+    
+    this.gameService.updateMissiles(this.state, safeDelta);
+    this.gameService.updateExplosions(this.state, safeDelta);
+
     const hasActiveMissiles = this.state.missiles.some(m => m.active && !m.isDefensive);
+    
+    // Check if new explosion started (impact)
+    if (this.state.explosions.length > prevExplosionCount) {
+      const lastExp = this.state.explosions[this.state.explosions.length - 1];
+      if (lastExp.isCityImpact) {
+        this.screenShake = 12; // Heavy shake on impact
+      }
+    }
+
+    if (this.screenShake > 0) {
+      this.screenShake = Math.max(0, this.screenShake - 0.5 * (safeDelta / 16.6));
+    }
 
     if (this.state.phase === 'defending' && hadActiveMissiles && !hasActiveMissiles) {
       this.state.phase = 'result';
@@ -454,9 +607,11 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
         this.afterTurnResolve();
       });
     }
+    
+    this.render();
+    this.animFrameId = requestAnimationFrame(() => this.gameLoop());
   }
 
-  // ===== Rendering =====
   private render(): void {
     if (!this.canvasRef || !this.ctx) return;
     const canvas = this.canvasRef.nativeElement;
@@ -464,10 +619,18 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     const w = canvas.width;
     const h = canvas.height;
 
-    ctx.fillStyle = '#0a0a14'; // Dark ocean background
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Background & Shake
+    ctx.fillStyle = '#0a0a14';
+    ctx.fillRect(0, 0, w, h);
 
     ctx.save();
+    if (this.screenShake > 0) {
+      const sx = (Math.random() - 0.5) * this.screenShake;
+      const sy = (Math.random() - 0.5) * this.screenShake;
+      ctx.translate(sx, sy);
+    }
+
+    // Stars
     for (const star of this.state.stars) {
       ctx.globalAlpha = star.alpha;
       ctx.fillStyle = '#ffffff';
@@ -477,27 +640,64 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     }
     ctx.restore();
 
-    // Map aesthetic
-    if (this.worldMapPath) {
-      ctx.strokeStyle = 'rgba(0, 150, 255, 0.4)';
-      ctx.lineWidth = 1.5;
-      ctx.fillStyle = 'rgba(10, 40, 80, 0.6)';
-      ctx.fill(this.worldMapPath);
-      ctx.stroke(this.worldMapPath);
+    // Continent Highlight
+    if (this.continentPaths.length > 0) {
+      const myIdx = this.myContinentIndex();
+      this.continentPaths.forEach((path, idx) => {
+        const isMine = idx === myIdx;
+        if (isMine) {
+          ctx.strokeStyle = this.state.cities[this.myCityId()]?.color || '#00e5ff';
+          ctx.lineWidth = 2.5;
+          ctx.fillStyle = ctx.strokeStyle + '44';
+          ctx.shadowBlur = 15;
+          ctx.shadowColor = ctx.strokeStyle;
+        } else {
+          ctx.strokeStyle = 'rgba(0, 150, 255, 0.25)';
+          ctx.lineWidth = 1;
+          ctx.fillStyle = 'rgba(10, 40, 80, 0.4)';
+          ctx.shadowBlur = 0;
+        }
+        ctx.fill(path);
+        ctx.stroke(path);
+      });
+      ctx.shadowBlur = 0; 
     }
     
-    // Scanlines
+    // UI Scanlines
     ctx.fillStyle = 'rgba(0, 255, 100, 0.02)';
-    for (let i = 0; i < canvas.height; i += 4) {
-      ctx.fillRect(0, i, canvas.width, 1);
+    for (let i = 0; i < h; i += 4) {
+      ctx.fillRect(0, i, w, 1);
     }
 
     this.renderGround(ctx, w, h);
     this.renderCities(ctx);
     this.renderMissiles(ctx);
     this.renderExplosions(ctx);
+    this.renderFloatingRewards(ctx);
     this.renderCrosshair(ctx);
     this.renderDamageZones(ctx);
+  }
+
+  private renderFloatingRewards(ctx: CanvasRenderingContext2D): void {
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 16px "Orbitron", sans-serif';
+    
+    for (const reward of this.state.floatingRewards) {
+      ctx.globalAlpha = reward.alpha;
+      ctx.fillStyle = '#ffca28';
+      
+      // Draw small coin dot
+      ctx.beginPath();
+      ctx.arc(reward.x - 25, reward.y - reward.yOffset, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Draw text
+      ctx.fillText(reward.value, reward.x + 10, reward.y - reward.yOffset + 5);
+    }
+    ctx.globalAlpha = 1.0;
   }
 
   private renderGround(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -507,7 +707,6 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     grd.addColorStop(1, '#0f0f2a');
     ctx.fillStyle = grd;
     ctx.fillRect(0, groundY, w, 60);
-
     ctx.strokeStyle = 'rgba(100, 100, 255, 0.2)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -518,71 +717,47 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
 
   private renderCities(ctx: CanvasRenderingContext2D): void {
     for (const city of this.state.cities) {
-      for (const base of city.buildings) {
-        if (base.destroyed) {
+      for (const b of city.buildings) {
+        if (b.destroyed) {
           ctx.fillStyle = 'rgba(80, 20, 20, 0.8)';
           ctx.beginPath();
-          ctx.arc(base.x, base.y, 4, 0, Math.PI * 2);
+          ctx.arc(b.x, b.y, 4, 0, Math.PI * 2);
           ctx.fill();
-          
-          ctx.strokeStyle = 'rgba(255, 50, 50, 0.3)';
-          ctx.beginPath();
-          ctx.arc(base.x, base.y, 6, 0, Math.PI * 2);
-          ctx.stroke();
           continue;
         }
-
-        // Alive base marker
-        ctx.fillStyle = base.color;
+        ctx.fillStyle = b.color;
         ctx.beginPath();
-        ctx.arc(base.x, base.y, 4, 0, Math.PI * 2);
+        ctx.arc(b.x, b.y, 4, 0, Math.PI * 2);
         ctx.fill();
-
-        // Pulsing radar ring
         ctx.beginPath();
-        const pulse = 8 + Math.sin(Date.now() * 0.005 + base.x) * 2;
-        ctx.arc(base.x, base.y, pulse, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(0, 255, 150, ${0.2 + Math.random() * 0.1})`;
-        ctx.lineWidth = 1;
+        const pulse = 8 + Math.sin(Date.now() * 0.005 + b.x) * 2;
+        ctx.arc(b.x, b.y, pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(0, 255, 150, 0.15)`;
         ctx.stroke();
       }
 
       if (city.isAlive) {
-        // Country HUD Background
         ctx.fillStyle = 'rgba(0, 20, 40, 0.6)';
         const hudW = 90;
         const hudH = 35;
         const hudX = city.x - hudW / 2;
         const hudY = city.y - 45;
-        
         ctx.strokeStyle = city.color;
-        ctx.lineWidth = 1;
         ctx.fillRect(hudX, hudY, hudW, hudH);
         ctx.strokeRect(hudX, hudY, hudW, hudH);
-
-        // Name
         ctx.fillStyle = '#fff';
-        ctx.font = 'bold 11px "Inter", sans-serif';
+        ctx.font = 'bold 11px sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(city.name, city.x, hudY + 12);
-
-        // Health Bar
         const barW = 80;
-        const barH = 4;
-        const barX = city.x - barW / 2;
-        const barY = hudY + 22;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-        ctx.fillRect(barX, barY, barW, barH);
-        const healthRatio = city.health / city.maxHealth;
-        ctx.fillStyle = healthRatio > 0.3 ? city.color : '#ff1744';
-        ctx.fillRect(barX, barY, barW * healthRatio, barH);
+        ctx.fillRect(city.x - barW/2, hudY + 22, barW, 4);
+        ctx.fillStyle = city.color;
+        ctx.fillRect(city.x - barW/2, hudY + 22, barW * (city.health / city.maxHealth), 4);
       }
 
-      if (city.id === this.state.cities[this.state.currentPlayerIndex]?.id &&
-        city.isAlive && this.state.phase === 'aiming') {
+      if (city.id === this.state.cities[this.state.currentPlayerIndex]?.id && city.isAlive && this.state.phase === 'aiming') {
         const bounce = Math.sin(Date.now() * 0.005) * 4;
-        ctx.font = '16px sans-serif';
-        ctx.textAlign = 'center';
         ctx.fillStyle = '#ffffff';
         ctx.fillText('▼', city.x, city.y - 65 + bounce);
       }
@@ -593,29 +768,14 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
     for (const missile of this.state.missiles) {
       for (const tp of missile.trail) {
         ctx.beginPath();
-        ctx.arc(tp.x, tp.y, 2, 0, Math.PI * 2);
-        ctx.fillStyle = missile.isDefensive
-          ? `rgba(255, 255, 255, ${tp.alpha * 0.6})`
-          : `rgba(255, 100, 50, ${tp.alpha * 0.5})`;
+        ctx.arc(tp.x, tp.y, 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 255, 255, ${tp.alpha * 0.4})`;
         ctx.fill();
       }
-
       if (!missile.active) continue;
-
       ctx.beginPath();
       ctx.arc(missile.currentX, missile.currentY, missile.isDefensive ? 3 : 4, 0, Math.PI * 2);
       ctx.fillStyle = missile.color;
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(missile.currentX, missile.currentY, missile.isDefensive ? 8 : 12, 0, Math.PI * 2);
-      const grad = ctx.createRadialGradient(
-        missile.currentX, missile.currentY, 0,
-        missile.currentX, missile.currentY, missile.isDefensive ? 8 : 12
-      );
-      grad.addColorStop(0, missile.isDefensive ? 'rgba(255,255,255,0.4)' : 'rgba(255,100,50,0.4)');
-      grad.addColorStop(1, 'transparent');
-      ctx.fillStyle = grad;
       ctx.fill();
     }
   }
@@ -625,36 +785,16 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
       if (exp.alpha > 0) {
         ctx.beginPath();
         ctx.arc(exp.x, exp.y, exp.radius, 0, Math.PI * 2);
-        const grad = ctx.createRadialGradient(
-          exp.x, exp.y, 0, exp.x, exp.y, exp.radius
-        );
-        if (exp.color === '#0061ff') {
-          grad.addColorStop(0, `rgba(0, 150, 255, ${exp.alpha * 0.8})`);
-          grad.addColorStop(0.5, `rgba(0, 50, 200, ${exp.alpha * 0.4})`);
-        } else if (exp.color === '#ff9100') {
-          grad.addColorStop(0, `rgba(255, 200, 0, ${exp.alpha * 0.8})`);
-          grad.addColorStop(0.5, `rgba(255, 100, 0, ${exp.alpha * 0.4})`);
-        } else {
-          grad.addColorStop(0, `rgba(255, 200, 100, ${exp.alpha * 0.8})`);
-          grad.addColorStop(0.5, `rgba(255, 80, 30, ${exp.alpha * 0.4})`);
-        }
+        const grad = ctx.createRadialGradient(exp.x, exp.y, 0, exp.x, exp.y, exp.radius);
+        grad.addColorStop(0, exp.color + 'aa');
         grad.addColorStop(1, 'transparent');
         ctx.fillStyle = grad;
         ctx.fill();
       }
-
       for (const p of exp.particles) {
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-        
-        if (exp.color === '#0061ff') {
-          ctx.fillStyle = `rgba(0, ${100 + Math.random()*155}, 255, ${p.alpha})`;
-        } else if (exp.color === '#ff9100') {
-          ctx.fillStyle = `rgba(255, ${150 + Math.random()*105}, 0, ${p.alpha})`;
-        } else {
-          ctx.fillStyle = `rgba(255, ${Math.floor(100 + Math.random() * 100)}, 50, ${p.alpha})`;
-        }
-        
+        ctx.fillStyle = `rgba(255, 200, 100, ${p.alpha})`;
         ctx.fill();
       }
     }
@@ -662,82 +802,66 @@ export class App implements OnInit, AfterViewInit, OnDestroy {
 
   private renderCrosshair(ctx: CanvasRenderingContext2D): void {
     if (this.state.phase !== 'aiming' || !this.isMyTurn()) return;
-
     const currentCity = this.state.cities[this.myCityId()];
     if (!currentCity) return;
     
-    const distFromCenter = Math.hypot(this.mouseX - currentCity.x, this.mouseY - currentCity.y);
-    if (distFromCenter < 80) return;
-
+    const dist = Math.hypot(this.mouseX - currentCity.x, this.mouseY - currentCity.y);
+    if (dist < 80) return;
     ctx.strokeStyle = 'rgba(255, 50, 50, 0.6)';
-    ctx.lineWidth = 1;
-    const size = 15;
-
     ctx.beginPath();
-    ctx.moveTo(this.mouseX - size, this.mouseY);
-    ctx.lineTo(this.mouseX + size, this.mouseY);
+    ctx.moveTo(this.mouseX - 15, this.mouseY); ctx.lineTo(this.mouseX + 15, this.mouseY);
+    ctx.moveTo(this.mouseX, this.mouseY - 15); ctx.lineTo(this.mouseX, this.mouseY + 15);
     ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(this.mouseX, this.mouseY - size);
-    ctx.lineTo(this.mouseX, this.mouseY + size);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(this.mouseX, this.mouseY, 10, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(255, 100, 50, 0.2)';
     ctx.setLineDash([4, 6]);
     ctx.beginPath();
-    const startX = currentCity.x;
-    const startY = currentCity.y;
-    const dx = this.mouseX - startX;
-    const dy = this.mouseY - startY;
-
-    for (let t = 0; t <= 1; t += 0.05) {
-      const px = startX + dx * t;
-      const py = startY + dy * t;
-      if (t === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
+    ctx.moveTo(currentCity.x, currentCity.y - 40);
+    ctx.lineTo(this.mouseX, this.mouseY);
     ctx.stroke();
     ctx.setLineDash([]);
   }
 
   private renderDamageZones(ctx: CanvasRenderingContext2D): void {
     if (this.state.phase !== 'aiming' || !this.isMyTurn()) return;
-
     for (const city of this.state.cities) {
       if (!city.isAlive || city.id === this.myCityId()) continue;
-      
-      const distFromCity = Math.hypot(this.mouseX - city.x, this.mouseY - city.y);
-      if (distFromCity > 200) continue;
-
+      if (Math.hypot(this.mouseX - city.x, this.mouseY - city.y) > 200) continue;
       for (const b of city.buildings) {
         if (b.destroyed) continue;
-        
-        const bLeft = b.x - 12;
-        const bRight = b.x + 12;
-        const bTop = b.y - 12;
-        const bBottom = b.y + 12;
-        
-        if (this.mouseX >= bLeft && this.mouseX <= bRight && this.mouseY >= bTop && this.mouseY <= bBottom) {
+        if (Math.abs(this.mouseX - b.x) < 15 && Math.abs(this.mouseY - b.y) < 15) {
           ctx.strokeStyle = 'rgba(255, 100, 100, 0.8)';
-          ctx.lineWidth = 1;
-          ctx.setLineDash([4, 4]);
-          ctx.beginPath();
-          ctx.arc(b.x, b.y, 10, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          
-          let dmgText = '25 DMG';
-          ctx.font = '600 9px "Inter", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillStyle = ctx.strokeStyle;
-          ctx.fillText(dmgText, b.x, b.y - 15);
+          ctx.beginPath(); ctx.arc(b.x, b.y, 10, 0, Math.PI * 2); ctx.stroke();
         }
       }
+    }
+  }
+  async buyUpgrade(stat: string) {
+    const user = this.authService.currentUser();
+    if (!user) return;
+    const res = await this.authService.upgradeStat(user, stat);
+    if (!res.success) alert(res.message);
+  }
+
+  async buyAlliedSupport() {
+    const user = this.authService.currentUser();
+    if (!user) return;
+    const res = await this.authService.buyAlliedSupport(user);
+    if (!res.success) alert(res.message);
+  }
+
+  callAlliedSupport() {
+    if (!this.isMyTurn() || this.state.phase !== 'aiming') return;
+    
+    const stats = this.authService.currentUserStats();
+    if (!stats || stats.alliedSupportCount <= 0) return;
+    
+    // Pick first alive enemy city
+    const targetCity = this.state.cities.find(c => c.id !== this.myCityId() && c.isAlive);
+    if (targetCity) {
+      this.gameService.launchAlliedMissile(this.state, targetCity.x, targetCity.y);
+      // Local decrement
+      stats.alliedSupportCount--;
+      this.authService.currentUserStats.set({...stats});
+      this.syncSignals();
     }
   }
 }

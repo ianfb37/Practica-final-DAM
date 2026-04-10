@@ -34,75 +34,167 @@
     <div class="setup-screen">
       <div class="lobby-layout">
         
-        <!-- Main Lobby -->
-        <div class="setup-card lobby-main">
-          <h1 class="game-title">🚀 COMMAND CENTER</h1>
-          <p class="game-subtitle">Welcome back, Agent {{ authService.currentUser() }}</p>
+        <!-- Sidebar Navigation -->
+        <div class="lobby-nav">
+          <button class="game-nav-btn" [class.active]="!showShop()" (click)="showShop.set(false)">🚀 COMMAND</button>
+          <button class="game-nav-btn" [class.active]="showShop()" (click)="showShop.set(true)">🛠️ ARMORY</button>
+        </div>
 
-          @if (!inRoom()) {
-            <div class="lobby-controls">
-              <div class="action-buttons">
-                <button class="btn-primary" (click)="createRoom()">CREATE SECURE CHANNEL</button>
-              </div>
-              <div class="divider">OR</div>
-              <div class="input-group">
-                <label>CHANNEL CODE (6 DIGITS)</label>
-                <div style="display: flex; gap: 10px;">
-                  <input type="text" [value]="joinRoomId()" (input)="updateJoinRoomId($event)" placeholder="Enter Code..." maxlength="6" style="flex: 1">
-                  <button class="btn-secondary" (click)="joinRoom()" [disabled]="joinRoomId().length < 4">JOIN</button>
+        <!-- Main Content Area -->
+        <div class="setup-card lobby-main">
+          
+          @if (!showShop()) {
+            <!-- Command Center (Existing Lobby) -->
+            <h1 class="game-title">🚀 COMMAND CENTER</h1>
+            <p class="game-subtitle">Welcome back, Agent {{ authService.currentUser() }}</p>
+
+            @if (!inRoom()) {
+              <div class="lobby-controls">
+                <div class="action-buttons">
+                  <button class="btn-primary" (click)="createRoom()">CREATE SECURE CHANNEL</button>
+                </div>
+                <div class="divider">OR</div>
+                <div class="input-group">
+                  <label>CHANNEL CODE (6 DIGITS)</label>
+                  <div style="display: flex; gap: 10px;">
+                    <input type="text" [value]="joinRoomId()" (input)="updateJoinRoomId($event)" placeholder="Enter Code..." maxlength="6" style="flex: 1">
+                    <button class="btn-secondary" (click)="joinRoom()" [disabled]="joinRoomId().length < 4">JOIN</button>
+                  </div>
                 </div>
               </div>
-            </div>
-          } @else {
-            <div class="room-waiting">
-              <h2>CHANNEL: <span class="room-code">{{ currentRoomId() }}</span></h2>
-              
-              <div class="players-list">
-                @for (player of roomPlayers(); track player.id) {
-                  <div class="player-item">
-                    <span class="color-dot" [style.background]="player.continentIndex >= 0 ? gameService.countryLocations[player.continentIndex].color : '#555'"></span>
-                    <span class="player-name">{{ player.name }}</span>
-                    @if (player.continentIndex >= 0) {
-                      <span class="badge" style="background: rgba(255,255,255,0.1)">{{ gameService.countryLocations[player.continentIndex].name }}</span>
-                    }
-                    @if (player.name === authService.currentUser()) { 
-                      <span class="badge" style="border-color: #00e5ff; color: #00e5ff">YOU</span> 
-                    }
-                  </div>
-                }
-              </div>
-
-              <!-- Continent Selection -->
-              <div class="continent-selector">
-                <h3>SELECT YOUR SECTOR:</h3>
-                <div class="continent-grid">
-                  @for (loc of gameService.countryLocations; track loc.name; let i = $index) {
-                    <div class="continent-card" 
-                         [class.selected]="myContinentIndex() === i"
-                         [class.taken]="isContinentTaken(i) && myContinentIndex() !== i"
-                         (click)="selectContinent(i)">
-                      <div class="continent-drawing">
-                        @if (loc.name === 'N. America') { 🧊 }
-                        @if (loc.name === 'Eurasia') { 🏰 }
-                        @if (loc.name === 'S. America') { 🌴 }
-                        @if (loc.name === 'Africa') { 🏜️ }
-                      </div>
-                      <div class="continent-name">{{ loc.name }}</div>
+            } @else {
+              <div class="room-waiting">
+                <h2>CHANNEL: <span class="room-code">{{ currentRoomId() }}</span></h2>
+                
+                <div class="players-list">
+                  @for (player of roomPlayers(); track player.id) {
+                    <div class="player-item">
+                      <span class="color-dot" [style.background]="player.continentIndex >= 0 ? gameService.countryLocations[player.continentIndex].color : '#555'"></span>
+                      <span class="player-name">{{ player.name }}</span>
+                      @if (player.continentIndex >= 0) {
+                        <span class="badge" style="background: rgba(255,255,255,0.1)">{{ gameService.countryLocations[player.continentIndex].name }}</span>
+                      }
+                      @if (player.name === authService.currentUser()) { 
+                        <span class="badge" style="border-color: #00e5ff; color: #00e5ff">YOU</span> 
+                      }
                     </div>
                   }
                 </div>
-              </div>
-              
-              <div style="margin-top: 30px;">
-                @if (roomPlayers().length >= 2) {
-                  @if (myCityId() === 0) {
-                    <button class="btn-primary pulse" (click)="startGame()" [disabled]="!allPlayersReady()">ENGAGE WORLD WAR</button>
+
+                <!-- Continent Selection -->
+                <div class="continent-selector">
+                  <h3>SELECT YOUR SECTOR:</h3>
+                  <div class="continent-grid">
+                    @for (loc of gameService.countryLocations; track loc.name; let i = $index) {
+                      <div class="continent-card" 
+                           [class.selected]="myContinentIndex() === i"
+                           [class.taken]="isContinentTaken(i) && myContinentIndex() !== i"
+                           (click)="selectContinent(i)">
+                        <div class="continent-drawing">
+                          <svg viewBox="0 0 100 100" class="tactical-map">
+                            @if (loc.name === 'N. America') {
+                              <path d="M20,10 L40,8 L55,15 L60,30 L55,40 L45,45 L40,60 L30,45 L15,40 L10,25 Z" fill="currentColor" opacity="0.4" stroke="currentColor" stroke-width="1.5"/>
+                            }
+                            @if (loc.name === 'Eurasia') {
+                              <path d="M10,20 L30,15 L50,10 L70,8 L90,15 L95,35 L80,45 L60,50 L40,45 L20,40 Z" fill="currentColor" opacity="0.4" stroke="currentColor" stroke-width="1.5"/>
+                            }
+                            @if (loc.name === 'S. America') {
+                              <path d="M30,10 L50,15 L55,30 L45,60 L35,85 L25,60 L20,30 Z" fill="currentColor" opacity="0.4" stroke="currentColor" stroke-width="1.5"/>
+                            }
+                            @if (loc.name === 'Africa') {
+                              <path d="M25,15 L50,10 L75,20 L80,45 L65,70 L50,85 L35,65 L20,45 L20,25 Z" fill="currentColor" opacity="0.4" stroke="currentColor" stroke-width="1.5"/>
+                            }
+                          </svg>
+                        </div>
+                        <div class="continent-name">{{ loc.name }}</div>
+                      </div>
+                    }
+                  </div>
+                </div>
+                
+                <div style="margin-top: 30px;">
+                  @if (roomPlayers().length >= 2) {
+                    @if (myCityId() === 0) {
+                      <button class="btn-primary pulse" (click)="startGame()" [disabled]="!allPlayersReady()">ENGAGE WORLD WAR</button>
+                    } @else {
+                      <div class="waiting-spinner">Awaiting Host Authorization...</div>
+                    }
                   } @else {
-                    <div class="waiting-spinner">Awaiting Host Authorization...</div>
+                    <div class="waiting-spinner">Recruiting more Operators... ({{ roomPlayers().length }}/4)</div>
                   }
-                } @else {
-                  <div class="waiting-spinner">Recruiting more Operators... ({{ roomPlayers().length }}/4)</div>
-                }
+                </div>
+              </div>
+            }
+          } @else {
+            <!-- Armory / Shop -->
+            <div class="shop-container">
+              <h1 class="game-title">🛠️ STRATEGIC ARMORY</h1>
+              <div class="credits-display">BALANCE: <span class="cc-value">{{ authService.currentUserStats()?.credits }} CC</span></div>
+
+              <div class="upgrade-grid">
+                <!-- Health Upgrade -->
+                <div class="upgrade-item">
+                  <div class="upgrade-info">
+                    <span class="upgrade-name">TITANIUM PLATING (HEALTH)</span>
+                    <span class="upgrade-desc">Increases max city health by 10% per level.</span>
+                  </div>
+                  <div class="upgrade-progress">
+                    @for (dot of [1,2,3,4,5]; track dot) {
+                      <div class="progress-dot" [class.filled]="(authService.currentUserStats()?.healthLevel || 0) >= dot"></div>
+                    }
+                  </div>
+                  <button class="btn-shop" 
+                    [disabled]="(authService.currentUserStats()?.healthLevel || 0) >= 5"
+                    (click)="buyUpgrade('health')">
+                    UPGRADE ({{ ((authService.currentUserStats()?.healthLevel || 0) + 1) * 200 }} CC)
+                  </button>
+                </div>
+
+                <!-- Ammo Upgrade -->
+                <div class="upgrade-item">
+                  <div class="upgrade-info">
+                    <span class="upgrade-name">EXTENDED SILOS (AMMO)</span>
+                    <span class="upgrade-desc">Start with +5 extra missiles per level.</span>
+                  </div>
+                  <div class="upgrade-progress">
+                    @for (dot of [1,2,3,4,5]; track dot) {
+                      <div class="progress-dot" [class.filled]="(authService.currentUserStats()?.ammoLevel || 0) >= dot"></div>
+                    }
+                  </div>
+                  <button class="btn-shop" 
+                    [disabled]="(authService.currentUserStats()?.ammoLevel || 0) >= 5"
+                    (click)="buyUpgrade('ammo')">
+                    UPGRADE ({{ ((authService.currentUserStats()?.ammoLevel || 0) + 1) * 200 }} CC)
+                  </button>
+                </div>
+
+                <!-- Speed Upgrade -->
+                <div class="upgrade-item">
+                  <div class="upgrade-info">
+                    <span class="upgrade-name">PLASMA PROPULSION (SPEED)</span>
+                    <span class="upgrade-desc">Missiles travel 10% faster per level.</span>
+                  </div>
+                  <div class="upgrade-progress">
+                    @for (dot of [1,2,3,4,5]; track dot) {
+                      <div class="progress-dot" [class.filled]="(authService.currentUserStats()?.speedLevel || 0) >= dot"></div>
+                    }
+                  </div>
+                  <button class="btn-shop" 
+                    [disabled]="(authService.currentUserStats()?.speedLevel || 0) >= 5"
+                    (click)="buyUpgrade('speed')">
+                    UPGRADE ({{ ((authService.currentUserStats()?.speedLevel || 0) + 1) * 200 }} CC)
+                  </button>
+                </div>
+
+                <!-- Consumable: Allied Support -->
+                <div class="upgrade-item consumable">
+                  <div class="upgrade-info">
+                    <span class="upgrade-name">ALLIED AIR SUPPORT</span>
+                    <span class="upgrade-desc">Call for a powerful NATO missile during your turn.</span>
+                  </div>
+                  <div class="upgrade-count">OWNED: {{ authService.currentUserStats()?.alliedSupportCount }}</div>
+                  <button class="btn-shop buy-btn" (click)="buyAlliedSupport()">BUY 1 (150 CC)</button>
+                </div>
               </div>
             </div>
           }
@@ -117,9 +209,6 @@
                 <span>{{ i + 1 }}. {{ top.username }}</span>
                 <span>{{ top.wins }} WINS</span>
               </div>
-            }
-            @if (leaderboardRows().length === 0) {
-              <p style="opacity: 0.5; font-style: italic;">No records yet...</p>
             }
           </div>
         </div>
@@ -141,6 +230,20 @@
             {{ currentPlayerName() }}'s turn
           </span>
         </div>
+        
+        <!-- Live Loot Counter -->
+        <div class="live-loot">
+           <span class="loot-icon">💰</span>
+           <span class="loot-value">{{ state.lootEarned }} CC Earned</span>
+        </div>
+
+        <!-- Allied Support Button In-Game -->
+        @if (isMyTurn() && gamePhase() === 'aiming' && (authService.currentUserStats()?.alliedSupportCount || 0) > 0) {
+           <button class="btn-ally pulse" (click)="callAlliedSupport()">
+              📞 CALL ALLIES ({{ authService.currentUserStats()?.alliedSupportCount }})
+           </button>
+        }
+
         <div class="phase-indicator">
           @if (isMyTurn()) {
             @if (gamePhase() === 'aiming') {
@@ -151,7 +254,7 @@
             }
           } @else {
             @if (gamePhase() === 'defending' && canDefend()) {
-              <span class="phase-text pulse">🛡️ DEFEND! Click incoming missiles (Costs Ammo)</span>
+              <span class="phase-text pulse">🛡️ DEFEND! Click incoming missiles</span>
             } @else {
               <span class="phase-text">⏳ Waiting for {{ currentPlayerName() }}...</span>
             }
@@ -171,23 +274,66 @@
               <span class="health-text">{{ city.health }}%</span>
               <span class="ammo-text">🧨 Misl: {{ city.ammo }}</span>
             </div>
+            
+            <!-- Active Skills Display -->
+            <div class="active-skills">
+              @for (skill of city.activeSkills; track skill) {
+                <span class="skill-badge" [class]="skill">{{ skill.toUpperCase() }}</span>
+              }
+            </div>
           </div>
         }
       </div>
     </div>
 
+    <!-- Roulette Modal -->
+    @if (rouletteVisible()) {
+      <div class="roulette-overlay">
+        <div class="roulette-modal">
+          <div class="roulette-header">🎲 TACTICAL ACQUISITION</div>
+          <div class="roulette-player">Target: <span [style.color]="'#00e5ff'">{{ roulettePlayer() }}</span></div>
+          <div class="roulette-spinner">
+            <div class="spinner-window">
+              <div class="spinner-text pulse">{{ rouletteDisplaySkill() }}</div>
+            </div>
+          </div>
+          <div class="roulette-glow"></div>
+        </div>
+      </div>
+    }
+
     <!-- Game Over Modal -->
     @if (gamePhase() === 'gameover') {
       <div class="gameover-overlay">
-        <div class="gameover-card">
+        <div class="gameover-card reward-card">
+          <div class="terminal-header">MATCH TERMINATED</div>
+          
           @if (winner()) {
             <h2 class="winner-text" [style.color]="winner()!.color">
-              🏆 {{ winner()!.name }} WINS! 🏆
+              🏆 {{ winner()!.name }} DOMINATED 🏆
             </h2>
           } @else {
-            <h2 class="winner-text">💀 MUTUAL DESTRUCTION 💀</h2>
+            <h2 class="winner-text">💀 MUTUAL ANNIHILATION 💀</h2>
           }
-          <button class="btn-secondary" (click)="resetGame()">RETURN TO HUB</button>
+
+          <div class="reward-summary">
+            <h3>COMBAT EARNINGS:</h3>
+            <div class="reward-row">
+              <span>WIN BONUS</span>
+              <span class="reward-value">{{ winBonus() }} CC</span>
+            </div>
+            <div class="reward-row">
+              <span>DESTRUCTION LOOT</span>
+              <span class="reward-value">{{ state.lootEarned }} CC</span>
+            </div>
+            <div class="reward-divider"></div>
+            <div class="reward-total">
+               <span>TOTAL</span>
+               <span class="reward-value gold">{{ totalEarnings() }} CC</span>
+            </div>
+          </div>
+
+          <button class="btn-primary" (click)="resetGame()">RETURN TO HUB</button>
         </div>
       </div>
     }

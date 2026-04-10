@@ -6,6 +6,11 @@ export interface User {
   id?: number;
   username: string;
   wins: number;
+  credits: number;
+  healthLevel: number;
+  ammoLevel: number;
+  speedLevel: number;
+  alliedSupportCount: number;
 }
 
 @Injectable({
@@ -15,6 +20,7 @@ export class AuthService {
   private apiUrl = 'http://localhost:8080/api';
   
   public currentUser = signal<string | null>(null);
+  public currentUserStats = signal<User | null>(null);
 
   constructor(private http: HttpClient) {}
 
@@ -23,6 +29,7 @@ export class AuthService {
       const res: any = await firstValueFrom(this.http.post(`${this.apiUrl}/auth/login`, { username, password }));
       if (res.success) {
         this.currentUser.set(res.username);
+        this.currentUserStats.set(res);
       }
       return { success: res.success, message: res.message };
     } catch (err: any) {
@@ -36,6 +43,7 @@ export class AuthService {
       const res: any = await firstValueFrom(this.http.post(`${this.apiUrl}/auth/register`, { username, password }));
       if (res.success) {
         this.currentUser.set(res.username);
+        this.currentUserStats.set(res);
       }
       return { success: res.success, message: res.message };
     } catch (err: any) {
@@ -46,6 +54,7 @@ export class AuthService {
   
   logout() {
     this.currentUser.set(null);
+    this.currentUserStats.set(null);
   }
 
   async getLeaderboard(): Promise<User[]> {
@@ -60,8 +69,53 @@ export class AuthService {
   async recordWin(username: string) {
     try {
       await firstValueFrom(this.http.post(`${this.apiUrl}/leaderboard/win`, { username }));
+      // Refresh local credits if possible, or just wait for next login
     } catch (err) {
       console.warn("Could not record win", err);
+    }
+  }
+
+  async recordPayout(username: string, buildingsDestroyed: number) {
+    try {
+      await firstValueFrom(this.http.post(`${this.apiUrl}/leaderboard/payout`, { username, buildingsDestroyed }));
+    } catch (err) {
+      console.warn("Could not record payout", err);
+    }
+  }
+
+  async upgradeStat(username: string, stat: string): Promise<any> {
+    try {
+      const res: any = await firstValueFrom(this.http.post(`${this.apiUrl}/shop/upgrade`, { username, stat }));
+      if (res.success) {
+         const stats = this.currentUserStats();
+         if (stats) {
+            stats.credits = res.credits;
+            if (stat === 'health') stats.healthLevel = res.level;
+            if (stat === 'ammo') stats.ammoLevel = res.level;
+            if (stat === 'speed') stats.speedLevel = res.level;
+            this.currentUserStats.set({...stats});
+         }
+      }
+      return res;
+    } catch (err: any) {
+      return { success: false, message: err.error?.message || 'Upgrade failed' };
+    }
+  }
+
+  async buyAlliedSupport(username: string): Promise<any> {
+    try {
+      const res: any = await firstValueFrom(this.http.post(`${this.apiUrl}/shop/buy-support`, { username }));
+      if (res.success) {
+         const stats = this.currentUserStats();
+         if (stats) {
+            stats.credits = res.credits;
+            stats.alliedSupportCount = res.level;
+            this.currentUserStats.set({...stats});
+         }
+      }
+      return res;
+    } catch (err: any) {
+      return { success: false, message: err.error?.message || 'Purchase failed' };
     }
   }
 }

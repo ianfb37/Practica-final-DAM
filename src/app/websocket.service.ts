@@ -17,6 +17,8 @@ export class WebsocketService {
   missileLaunched$ = new Subject<any>();
   defenseLaunched$ = new Subject<any>();
   turnAdvanced$ = new Subject<any>();
+  skillRoulette$ = new Subject<any>();
+  gameOver$ = new Subject<any>();
 
   private createRoomResolve?: (res: any) => void;
   private joinRoomResolve?: (res: any) => void;
@@ -57,6 +59,12 @@ export class WebsocketService {
         case 'turn-advanced':
           this.turnAdvanced$.next(payload.data);
           break;
+        case 'skill-roulette':
+          this.skillRoulette$.next(payload.data);
+          break;
+        case 'game-over':
+          this.gameOver$.next(payload.data);
+          break;
       }
     };
   }
@@ -95,12 +103,19 @@ export class WebsocketService {
     this.send('choose-continent', { roomId, continentIndex });
   }
 
+  reportVictory(roomId: string, winnerName: string) {
+    this.send('report-victory', { roomId, winnerName });
+  }
+
   private send(type: string, data: any) {
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify({ type, data }));
     } else {
-      // If closing or connecting, wait
       setTimeout(() => this.send(type, data), 100);
     }
+  }
+
+  getLatency(): number {
+    return 0; // Simple placeholder for sync logic
   }
 }

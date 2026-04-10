@@ -19,6 +19,11 @@ public class LeaderboardController {
         public String username;
     }
 
+    public static class PayoutRequest {
+        public String username;
+        public int buildingsDestroyed;
+    }
+
     @GetMapping
     public ResponseEntity<List<User>> getTopPlayers() {
         return ResponseEntity.ok(userRepository.findTop10ByOrderByWinsDesc());
@@ -32,6 +37,21 @@ public class LeaderboardController {
         if (user.isPresent()) {
             User u = user.get();
             u.setWins(u.getWins() + 1);
+            u.setCredits(u.getCredits() + 100); // 100 Credits for a win
+            userRepository.save(u);
+            return ResponseEntity.ok().build();
+        }
+        return ResponseEntity.notFound().build();
+    }
+
+    @PostMapping("/payout")
+    public ResponseEntity<?> addPayout(@RequestBody PayoutRequest request) {
+        if (request.username == null) return ResponseEntity.badRequest().build();
+        
+        Optional<User> user = userRepository.findByUsername(request.username);
+        if (user.isPresent()) {
+            User u = user.get();
+            u.setCredits(u.getCredits() + request.buildingsDestroyed); // 1 Credit per building
             userRepository.save(u);
             return ResponseEntity.ok().build();
         }

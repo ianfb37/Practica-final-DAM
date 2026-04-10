@@ -23,28 +23,40 @@ public class AuthController {
         public boolean success;
         public String message;
         public String username;
+        public int credits;
+        public int healthLevel;
+        public int ammoLevel;
+        public int speedLevel;
+        public int alliedSupportCount;
         
-        public AuthResponse(boolean success, String message, String username) {
+        public AuthResponse(User user, boolean success, String message) {
             this.success = success;
             this.message = message;
-            this.username = username;
+            if (user != null) {
+                this.username = user.getUsername();
+                this.credits = user.getCredits();
+                this.healthLevel = user.getHealthLevel();
+                this.ammoLevel = user.getAmmoLevel();
+                this.speedLevel = user.getSpeedLevel();
+                this.alliedSupportCount = user.getAlliedSupportCount();
+            }
         }
     }
 
     @PostMapping("/register")
     public ResponseEntity<AuthResponse> register(@RequestBody AuthRequest request) {
         if (request.username == null || request.username.trim().isEmpty() || request.password == null) {
-            return ResponseEntity.badRequest().body(new AuthResponse(false, "Invalid data", null));
+            return ResponseEntity.badRequest().body(new AuthResponse(null, false, "Invalid data"));
         }
         
         Optional<User> existing = userRepository.findByUsername(request.username);
         if (existing.isPresent()) {
-            return ResponseEntity.badRequest().body(new AuthResponse(false, "Username already exists", null));
+            return ResponseEntity.badRequest().body(new AuthResponse(null, false, "Username already exists"));
         }
 
         User newUser = new User(request.username, request.password);
         userRepository.save(newUser);
-        return ResponseEntity.ok(new AuthResponse(true, "Registered successfully", newUser.getUsername()));
+        return ResponseEntity.ok(new AuthResponse(newUser, true, "Registered successfully"));
     }
 
     @PostMapping("/login")
@@ -52,9 +64,9 @@ public class AuthController {
         Optional<User> user = userRepository.findByUsername(request.username);
         
         if (user.isEmpty() || !user.get().getPassword().equals(request.password)) {
-            return ResponseEntity.status(401).body(new AuthResponse(false, "Invalid credentials", null));
+            return ResponseEntity.status(401).body(new AuthResponse(null, false, "Invalid credentials"));
         }
 
-        return ResponseEntity.ok(new AuthResponse(true, "Login successful", user.get().getUsername()));
+        return ResponseEntity.ok(new AuthResponse(user.get(), true, "Login successful"));
     }
 }

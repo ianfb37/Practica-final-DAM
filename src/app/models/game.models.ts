@@ -25,6 +25,9 @@ export interface City {
   buildings: Building[];
   isAlive: boolean;
   ammo: number;
+  continentIndex?: number;
+  statusEffects: { type: string; turns: number }[];
+  activeSkills: string[];
 }
 
 export interface Missile {
@@ -42,6 +45,9 @@ export interface Missile {
   trail: { x: number; y: number; alpha: number }[];
   isDefensive: boolean;
   targetMissileId?: number;
+  hitSuccess?: boolean;
+  isStealth?: boolean;
+  isNuclear?: boolean;
   active: boolean;
 }
 
@@ -80,11 +86,23 @@ export interface Star {
 
 export type GamePhase = 'auth' | 'setup' | 'aiming' | 'firing' | 'defending' | 'result' | 'gameover';
 
+export interface FloatingReward {
+  id: number;
+  x: number;
+  y: number;
+  value: string;
+  alpha: number;
+  active: boolean;
+  yOffset: number;
+}
+
 export interface GameState {
   cities: City[];
   missiles: Missile[];
   explosions: Explosion[];
   stars: Star[];
+  floatingRewards: FloatingReward[];
+  lootEarned: number;
   currentPlayerIndex: number;
   phase: GamePhase;
   winner: City | null;

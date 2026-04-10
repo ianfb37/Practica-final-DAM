@@ -3,6 +3,7 @@ import {
   Building, City, Missile, Explosion, Particle, Star,
   GameState, GamePhase
 } from './models/game.models';
+import { User } from './auth.service';
 
 @Injectable({ providedIn: 'root' })
 export class GameService {
@@ -17,12 +18,12 @@ export class GameService {
     { name: 'Africa', x: 670, y: 600, color: '#ffab40', accent: '#ff9100' }
   ];
 
-  initGame(canvasWidth: number, canvasHeight: number, players: any[]): GameState {
+  initGame(canvasWidth: number, canvasHeight: number, players: any[], currentUserStats: User | null): GameState {
     this.canvasWidth = canvasWidth;
     this.canvasHeight = canvasHeight;
     this.nextMissileId = 0;
 
-    const cities = this.createCities(players);
+    const cities = this.createCities(players, currentUserStats);
     const stars = this.createStars(canvasWidth, canvasHeight);
 
     return {
@@ -30,6 +31,8 @@ export class GameService {
       missiles: [],
       explosions: [],
       stars,
+      floatingRewards: [],
+      lootEarned: 0,
       currentPlayerIndex: 0,
       phase: 'aiming',
       winner: null,
@@ -37,31 +40,42 @@ export class GameService {
     };
   }
 
-  private createCities(players: any[]): City[] {
+  private createCities(players: any[], currentUserStats: User | null): City[] {
     const cities: City[] = [];
 
     for (let i = 0; i < players.length; i++) {
       const p = players[i];
-      // Use chosen continent index, fallback to default sequence
+      const isMe = currentUserStats && p.name === currentUserStats.username;
+      
       const continentIdx = (p.continentIndex != null && p.continentIndex >= 0) 
                            ? p.continentIndex 
                            : (i % this.countryLocations.length);
                            
       const loc = this.countryLocations[continentIdx];
       const buildings = this.createBuildings(loc.x, loc.y, i * 1000);
-      const totalHealth = buildings.reduce((sum, b) => sum + (b.healthValue || 0), 0);
+      
+      let baseHealth = buildings.reduce((sum, b) => sum + (b.healthValue || 0), 0);
+      let baseAmmo = 50;
+
+      if (isMe && currentUserStats) {
+        baseHealth *= (1 + (currentUserStats.healthLevel * 0.1));
+        baseAmmo += (currentUserStats.ammoLevel * 5);
+      }
+
       cities.push({
         id: i,
         name: loc.name,
         x: loc.x,
         y: loc.y,
-        health: totalHealth,
-        maxHealth: totalHealth,
+        health: baseHealth,
+        maxHealth: baseHealth,
         color: loc.color,
         accentColor: loc.accent,
         buildings,
         isAlive: true,
-        ammo: 50
+        ammo: baseAmmo,
+        statusEffects: [],
+        activeSkills: []
       });
     }
     return cities;
@@ -78,7 +92,7 @@ export class GameService {
 
     for (let i = 0; i < buildingCount; i++) {
       let sd = seedBase + i * 10;
-      const radius = 25 + this.pseudoRand(sd) * 60; // Scatter between 25 and 85px away
+      const radius = 25 + this.pseudoRand(sd) * 60;
       const angle = this.pseudoRand(sd + 1) * Math.PI * 2;
       
       const bx = centerX + Math.cos(angle) * radius;
@@ -90,8 +104,8 @@ export class GameService {
       buildings.push({
         x: bx,
         y: by,
-        width: 8,  // Flat radar dot width
-        height: 8, // Flat radar dot height
+        width: 8,
+        height: 8,
         depth: 0,
         color,
         sideColor: color,
@@ -108,22 +122,29 @@ export class GameService {
   private createStars(w: number, h: number): Star[] {
     const stars: Star[] = [];
     for (let i = 0; i < 150; i++) {
-      stars.push({
-        x: Math.random() * w,
-        y: Math.random() * (h * 0.7),
-        radius: Math.random() * 1.5 + 0.5,
-        alpha: Math.random(),
-        twinkleSpeed: 0.005 + Math.random() * 0.02
-      });
+        stars.push({
+          x: Math.random() * w,
+          y: Math.random() * (h * 0.7),
+          radius: Math.random() * 1.5 + 0.5,
+          alpha: Math.random(),
+          twinkleSpeed: 0.005 + Math.random() * 0.02
+        });
     }
     return stars;
   }
 
-  launchMissile(state: GameState, fromCityId: number, targetX: number, targetY: number): Missile | null {
+  launchMissile(state: GameState, fromCityId: number, targetX: number, targetY: number, elapsedMs: number = 0): Missile | null {
     const city = state.cities[fromCityId];
     if (city.ammo <= 0) return null;
     
-    city.ammo -= 1;
+    const hasHyper = city.activeSkills.includes('hyper-speed');
+    const hasStealth = city.activeSkills.includes('stealth');
+    const hasNuclear = city.activeSkills.includes('double-damage');
+
+    let baseSpeed = 0.0083; 
+    if (hasHyper) baseSpeed = 0.03;
+    
+    const startProgress = Math.min(0.9, elapsedMs * baseSpeed);
 
     const missile: Missile = {
       id: this.nextMissileId++,
@@ -134,26 +155,63 @@ export class GameService {
       currentY: city.y - 40,
       startX: city.x,
       startY: city.y - 40,
-      progress: 0,
-      speed: 0.005, // Fixed, deterministic speed to guarantee sync
+      progress: startProgress,
+      speed: baseSpeed, 
       color: city.color,
       trail: [],
       isDefensive: false,
-      active: true
+      active: true,
+      hitSuccess: true,
+      isStealth: hasStealth,
+      isNuclear: hasNuclear
     };
+
+    state.missiles.push(missile);
+
+    if (city.activeSkills.includes('double-shot')) {
+      this.launchMissile(state, fromCityId, targetX + 40, targetY, elapsedMs);
+      city.statusEffects = city.statusEffects.filter(e => e.type !== 'double-shot');
+      city.activeSkills = city.statusEffects.map(e => e.type);
+    }
+
+    return missile;
+  }
+
+  launchAlliedMissile(state: GameState, targetX: number, targetY: number): Missile {
+    const startX = Math.random() < 0.5 ? 0 : this.canvasWidth;
+    const startY = 100;
+    
+    const missile: Missile = {
+      id: this.nextMissileId++,
+      fromCityId: -1,
+      targetX,
+      targetY,
+      currentX: startX,
+      currentY: startY,
+      startX: startX,
+      startY: startY,
+      progress: 0,
+      speed: 0.012,
+      color: '#FFD700',
+      trail: [],
+      isDefensive: false,
+      active: true,
+      hitSuccess: true,
+      isNuclear: true
+    };
+
     state.missiles.push(missile);
     return missile;
   }
 
-  launchDefensiveMissile(state: GameState, fromCityId: number, targetMissileId: number): Missile | null {
+  launchDefensiveMissile(state: GameState, fromCityId: number, targetMissileId: number, hitSuccess: boolean = true, elapsedMs: number = 0): Missile | null {
     const city = state.cities[fromCityId];
-    if (city.ammo < 2) return null;
+    if (city.ammo < 1) return null;
 
-    city.ammo -= 2;
+    city.ammo -= 1;
 
     const targetMissile = state.missiles.find(m => m.id === targetMissileId);
     
-    // Create the high-speed defensive laser that homes in
     const missile: Missile = {
       id: this.nextMissileId++,
       fromCityId,
@@ -164,21 +222,52 @@ export class GameService {
       startX: city.x,
       startY: city.y - 40,
       progress: 0,
-      speed: 0, 
+      speed: 10, 
       color: '#ffffff',
       trail: [],
       isDefensive: true,
       targetMissileId: targetMissileId,
+      hitSuccess: hitSuccess,
       active: true
     };
+
+    if (elapsedMs > 0 && targetMissile) {
+      const step = 10 * (elapsedMs / 16.6);
+      const dx = targetMissile.currentX - missile.currentX;
+      const dy = targetMissile.currentY - missile.currentY;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 0) {
+        missile.currentX += (dx / dist) * Math.min(dist, step);
+        missile.currentY += (dy / dist) * Math.min(dist, step);
+      }
+    }
+
     state.missiles.push(missile);
     return missile;
   }
 
-  updateMissiles(state: GameState): void {
+  updateMissiles(state: GameState, deltaTime: number): void {
+    const dtFactor = deltaTime / 16.6; 
+
+    for (const city of state.cities) {
+      if (city.isAlive && city.activeSkills.includes('auto-defense')) {
+        const incoming = state.missiles.find(m => 
+          m.active && !m.isDefensive && 
+          Math.hypot(m.currentX - city.x, m.currentY - city.y) < 300 &&
+          !state.missiles.some(dm => dm.isDefensive && dm.targetMissileId === m.id)
+        );
+        if (incoming) {
+          this.launchDefensiveMissile(state, city.id, incoming.id, true, 0);
+        }
+      }
+    }
+
     for (const missile of state.missiles) {
       if (!missile.active) continue;
 
+      missile.trail.forEach(t => t.alpha *= 0.95);
+      missile.trail = missile.trail.filter(t => t.alpha > 0.1);
+      
       if (missile.isDefensive && missile.targetMissileId != null) {
         const target = state.missiles.find(m => m.id === missile.targetMissileId);
         if (target && target.active) {
@@ -187,67 +276,44 @@ export class GameService {
           const dist = Math.hypot(dx, dy);
 
           if (dist < 30) {
-            // Mid-air intercept successful!
             missile.active = false;
-            target.active = false;
-            this.createExplosion(state, target.currentX, target.currentY, '#ffffff', true);
+            if (missile.hitSuccess) {
+              target.active = false;
+              this.createExplosion(state, target.currentX, target.currentY, '#ffffff', true);
+            } else {
+              this.createExplosion(state, missile.currentX, missile.currentY, '#aaaaaa', true);
+            }
           } else {
-            // Home in at a constant fast velocity
-            const step = 8;
+            const step = 6 * dtFactor;
             missile.currentX += (dx / dist) * step;
             missile.currentY += (dy / dist) * step;
             missile.trail.push({ x: missile.currentX, y: missile.currentY, alpha: 1 });
           }
         } else {
-          // Target hit the ground before we could intercept it! Fail gracefully.
           missile.active = false;
           this.createExplosion(state, missile.currentX, missile.currentY, '#ffffff', true);
-          
-          // Use network latency buffer to magically undo the damage if we arrived "too late" due to ping
           const exp = state.explosions.find(e => e.missileId === missile.targetMissileId);
           if (exp) exp.wasIntercepted = true;
         }
-
-        // Fade defensive trail
-        for (const tp of missile.trail) {
-          tp.alpha -= 0.015;
-        }
-        missile.trail = missile.trail.filter(tp => tp.alpha > 0);
         continue;
       }
 
-      // Top-down flight logic for regular attacking missiles (straight line across 2D plane)
-      missile.progress += missile.speed;
+      missile.progress += missile.speed * dtFactor;
       
       const t = missile.progress;
       const dx = missile.targetX - missile.startX;
       const dy = missile.targetY - missile.startY;
 
-      // Make it slightly arch back on the origin visually by simulating a Z coordinate if needed later, but straightforward here
       missile.currentX = missile.startX + dx * t;
       missile.currentY = missile.startY + dy * t;
 
-      // Add trail
-      missile.trail.push({
-        x: missile.currentX,
-        y: missile.currentY,
-        alpha: 1
-      });
+      missile.trail.push({ x: missile.currentX, y: missile.currentY, alpha: 1 });
 
-      // Fade trail
-      for (const tp of missile.trail) {
-        tp.alpha -= 0.015;
-      }
-      missile.trail = missile.trail.filter(tp => tp.alpha > 0);
-
-      // Check arrival
       if (missile.progress >= 1) {
         missile.active = false;
         this.createExplosion(state, missile.targetX, missile.targetY, missile.color, false, missile.id);
       }
     }
-
-    // Clean up done missiles
     state.missiles = state.missiles.filter(m => m.active || m.trail.length > 0);
   }
 
@@ -255,22 +321,25 @@ export class GameService {
     const particles: Particle[] = [];
     const count = isSmall ? 15 : 30;
     for (let i = 0; i < count; i++) {
-      const angle = (Math.PI * 2 * i) / count;
-      const speed = 1 + Math.random() * 3;
-      particles.push({
-        x, y,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 1,
-        radius: 1 + Math.random() * 3,
-        alpha: 1,
-        color
-      });
+        const angle = (Math.PI * 2 * i) / count;
+        const speed = 1 + Math.random() * 3;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 1,
+          radius: 1 + Math.random() * 3,
+          alpha: 1,
+          color
+        });
     }
+
+    const missileData = state.missiles.find(m => m.id === missileId);
+    const isNuclear = missileData?.isNuclear;
 
     state.explosions.push({
       x, y,
       radius: 0,
-      maxRadius: isSmall ? 30 : 60,
+      maxRadius: isSmall ? 30 : (isNuclear ? 150 : 60),
       alpha: 1,
       color,
       particles,
@@ -282,23 +351,24 @@ export class GameService {
     });
   }
 
-  updateExplosions(state: GameState): void {
+  updateExplosions(state: GameState, deltaTime: number): void {
+    const dtFactor = deltaTime / 16.6;
+
     for (const exp of state.explosions) {
       if (!exp.active) continue;
-      exp.radius += 2;
-      exp.alpha -= 0.02;
+      exp.radius += 3 * dtFactor;
+      exp.alpha -= 0.025 * dtFactor;
 
-      // Apply network latency buffer (400ms grace period for retro interception)
       if (exp.isCityImpact && !exp.wasIntercepted && !exp.damageApplied && exp.alpha <= 0.6) {
         exp.damageApplied = true;
         this.applyDamage(state, exp.x, exp.y);
       }
 
       for (const p of exp.particles) {
-        p.x += p.vx;
-        p.y += p.vy;
-        p.vy += 0.05;
-        p.alpha -= 0.015;
+        p.x += p.vx * dtFactor;
+        p.y += p.vy * dtFactor;
+        p.vy += 0.08 * dtFactor;
+        p.alpha -= 0.02 * dtFactor;
       }
       exp.particles = exp.particles.filter(p => p.alpha > 0);
 
@@ -307,37 +377,47 @@ export class GameService {
       }
     }
     state.explosions = state.explosions.filter(e => e.active);
+
+    for (const reward of state.floatingRewards) {
+      if (!reward.active) continue;
+      reward.yOffset += 1 * dtFactor;
+      reward.alpha -= 0.015 * dtFactor;
+      if (reward.alpha <= 0) reward.active = false;
+    }
+    state.floatingRewards = state.floatingRewards.filter(r => r.alpha > 0);
   }
 
   private applyDamage(state: GameState, hitX: number, hitY: number): void {
-    const explosionRadius = 20; // Narrower due to wide city spread
+    const explosionRadius = 25;
 
     for (const city of state.cities) {
       if (!city.isAlive) continue;
 
       let damage = 0;
-
-      // Check specific building collisions
       for (const b of city.buildings) {
         if (b.destroyed) continue;
 
-        // Check if hitX, hitY is within the 2D radial bounding zone
-        const hitRadius = 15;
-        const bLeft = b.x - explosionRadius - hitRadius;
-        const bRight = b.x + b.width + explosionRadius + hitRadius;
-        const bTop = b.y - explosionRadius - hitRadius;
-        const bBottom = b.y + b.height + explosionRadius + hitRadius;
-
-        if (hitX >= bLeft && hitX <= bRight && hitY >= bTop && hitY <= bBottom) {
+        const dist = Math.hypot(hitX - b.x, hitY - b.y);
+        if (dist < explosionRadius + 10) {
           b.destroyed = true;
-          damage += b.healthValue || 0;
+          damage += b.healthValue || 25;
+          
+          state.lootEarned += 1;
+          state.floatingRewards.push({
+            id: Date.now() + Math.random(),
+            x: b.x,
+            y: b.y,
+            value: '+1 CC',
+            alpha: 1,
+            active: true,
+            yOffset: 0
+          });
         }
       }
 
-      // If no buildings destroyed, maybe they hit near the center?
       if (damage === 0) {
         const dist = Math.abs(hitX - city.x);
-        if (dist < 30) damage = 10; // Splashed the ground
+        if (dist < 30) damage = 10;
       }
 
       if (damage > 0) {
@@ -345,9 +425,6 @@ export class GameService {
         if (city.health <= 0) {
           city.isAlive = false;
           this.destroyCityBuildings(city);
-        } else {
-          // Re-evaluate what buildings are left for visual consistency if needed,
-          // but our logic above directly destroyed the hit buildings.
         }
       }
     }
@@ -361,50 +438,60 @@ export class GameService {
 
   checkWinCondition(state: GameState): City | null {
     const alive = state.cities.filter(c => c.isAlive);
-    if (alive.length === 1) {
-      return alive[0]; // Last man standing wins
-    }
+    if (alive.length === 1) return alive[0];
+    if (alive.length === 0) return null;
     
-    if (alive.length === 0) {
-      return null; // Draw
-    }
-    
-    // Check if ALL alive players are out of ammo
     const totalAmmo = alive.reduce((acc, c) => acc + c.ammo, 0);
     if (totalAmmo === 0) {
-      // Find the player with the most health
       let best = alive[0];
       for (const c of alive) {
         if (c.health > best.health) best = c;
       }
       return best;
     }
-
-    return null; // Game continues
+    return null;
   }
 
   advanceTurn(state: GameState): void {
-    // Move to next alive player who has ammo
     let next = (state.currentPlayerIndex + 1) % state.cities.length;
     let attempts = 0;
     while (attempts < state.cities.length) {
       const city = state.cities[next];
-      if (city.isAlive && city.ammo > 0) {
-        break;
-      }
+      if (city.isAlive && city.ammo > 0) break;
       next = (next + 1) % state.cities.length;
       attempts++;
     }
     
     state.currentPlayerIndex = next;
     state.turnNumber++;
+
+    for (const city of state.cities) {
+      city.statusEffects.forEach(effect => effect.turns--);
+      city.statusEffects = city.statusEffects.filter(e => e.turns > 0);
+      city.activeSkills = city.statusEffects.map(e => e.type);
+    }
     state.phase = 'aiming';
   }
 
+  applySkill(state: GameState, cityId: number, skillIndex: number): void {
+    const city = state.cities[cityId];
+    if (!city || !city.isAlive) return;
+
+    switch (skillIndex) {
+      case 0: city.statusEffects.push({ type: 'auto-defense', turns: 2 }); break;
+      case 1: city.health = Math.min(city.maxHealth, city.health + 20); city.ammo += 10; break;
+      case 2: city.statusEffects.push({ type: 'double-damage', turns: 1 }); break;
+      case 3: city.statusEffects.push({ type: 'stealth', turns: 1 }); break;
+      case 4: state.cities.forEach((c, idx) => { if (idx !== cityId) c.statusEffects.push({ type: 'no-defense', turns: 1 }); }); break;
+      case 5: state.cities.forEach((c, idx) => { if (idx !== cityId) { const theft = Math.min(c.ammo, 10); c.ammo -= theft; city.ammo += theft; } }); break;
+      case 6: city.statusEffects.push({ type: 'hyper-speed', turns: 1 }); break;
+      case 7: city.statusEffects.push({ type: 'double-shot', turns: 1 }); break;
+    }
+    city.activeSkills = city.statusEffects.map(e => e.type);
+  }
+
   getTargetableCities(state: GameState): City[] {
-    return state.cities.filter(
-      c => c.isAlive && c.id !== state.cities[state.currentPlayerIndex].id
-    );
+    return state.cities.filter(c => c.isAlive && c.id !== state.cities[state.currentPlayerIndex].id);
   }
 
   getIncomingMissiles(state: GameState, cityId: number): Missile[] {

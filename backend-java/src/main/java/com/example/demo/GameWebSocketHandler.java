@@ -11,11 +11,24 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
+
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Component
 public class GameWebSocketHandler extends TextWebSocketHandler {
+
+    @Autowired
+    private UserRepository userRepository;
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
@@ -41,6 +54,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         public List<Player> players = new ArrayList<>();
         public boolean inGame = false;
         public long lastTurnTime = System.currentTimeMillis();
+        public int turnCount = 0;
     }
 
     @Override
@@ -92,6 +106,30 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             case "choose-continent":
                 handleChooseContinent(session, data);
                 break;
+            case "report-victory":
+                handleReportVictory(session, data);
+                break;
+        }
+    }
+
+    private void handleReportVictory(WebSocketSession session, Map<String, Object> data) throws IOException {
+        String roomId = (String) data.get("roomId");
+        String winnerName = (String) data.get("winnerName");
+        
+        Room room = rooms.get(roomId);
+        if (room != null && room.inGame) {
+            room.inGame = false; // Prevent double reporting
+            
+            // Record win in DB
+            Optional<User> userOpt = userRepository.findByUsername(winnerName);
+            if (userOpt.isPresent()) {
+                User u = userOpt.get();
+                u.setWins(u.getWins() + 1);
+                u.setCredits(u.getCredits() + 100);
+                userRepository.save(u);
+            }
+
+            broadcast(room, "game-over", Map.of("winnerName", winnerName));
         }
     }
 
@@ -184,7 +222,9 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         String roomId = (String) data.get("roomId");
         Room room = rooms.get(roomId);
         if (room != null) {
-            broadcast(room, "missile-launched", data);
+            Map<String, Object> mutableData = new HashMap<>(data);
+            mutableData.put("timestamp", System.currentTimeMillis());
+            broadcast(room, "missile-launched", mutableData);
         }
     }
 
@@ -192,7 +232,11 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         String roomId = (String) data.get("roomId");
         Room room = rooms.get(roomId);
         if (room != null) {
-            broadcast(room, "defense-launched", data);
+            Map<String, Object> mutableData = new HashMap<>(data);
+            mutableData.put("timestamp", System.currentTimeMillis());
+            // Move probabilistic decision to server for synchronization
+            mutableData.put("hitSuccess", random.nextDouble() < 0.5);
+            broadcast(room, "defense-launched", mutableData);
         }
     }
 
@@ -200,7 +244,25 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         String roomId = (String) data.get("roomId");
         Room room = rooms.get(roomId);
         if (room != null) {
+            room.turnCount++;
             broadcast(room, "turn-advanced", data);
+
+            // Trigger roulette every 4 turns
+            if (room.turnCount % 4 == 0) {
+                List<Map<String, Object>> assignments = new ArrayList<>();
+                for (Player p : room.players) {
+                    Map<String, Object> assignment = new HashMap<>();
+                    assignment.put("playerName", p.name);
+                    assignment.put("skillIndex", random.nextInt(8));
+                    assignments.add(assignment);
+                }
+
+                Map<String, Object> rouletteData = new HashMap<>();
+                rouletteData.put("assignments", assignments);
+                rouletteData.put("timestamp", System.currentTimeMillis());
+
+                broadcast(room, "skill-roulette", rouletteData);
+            }
         }
     }
 
