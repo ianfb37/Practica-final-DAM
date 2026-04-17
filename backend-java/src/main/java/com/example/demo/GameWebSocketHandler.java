@@ -47,6 +47,8 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         public String name;
         public int cityId;
         public int continentIndex = -1; // -1 means not chosen yet
+        public boolean isBot = false;
+        public String avatarBase64;
     }
 
     static class Room {
@@ -55,6 +57,10 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         public boolean inGame = false;
         public long lastTurnTime = System.currentTimeMillis();
         public int turnCount = 0;
+        public boolean isPublic = false;
+        public String hostName = "";
+        public int currentPlayerIndex = 0;
+        public int currentPlayerId = 0;
     }
 
     @Override
@@ -67,11 +73,30 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         sessions.remove(session.getId());
         Room room = playerRooms.remove(session.getId());
         if (room != null) {
-            room.players.removeIf(p -> p.id.equals(session.getId()));
-            if (room.players.isEmpty()) {
-                rooms.remove(room.id);
+            if (room.inGame) {
+                // If game already started, do not remove, convert to bot
+                for (Player p : room.players) {
+                    if (p.id.equals(session.getId())) {
+                        p.isBot = true;
+                        broadcast(room, "player-became-bot", Map.of("cityId", p.cityId));
+                        break;
+                    }
+                }
+                // Check if ALL are bots to close room
+                boolean allBots = room.players.stream().allMatch(p -> p.isBot);
+                if (allBots) {
+                    rooms.remove(room.id);
+                }
             } else {
-                broadcast(room, "room-update", room.players);
+                room.players.removeIf(p -> p.id.equals(session.getId()));
+                if (room.players.isEmpty()) {
+                    rooms.remove(room.id);
+                } else {
+                    broadcast(room, "room-update", room.players);
+                }
+                if (room.isPublic && !room.inGame) {
+                    broadcastPublicRooms();
+                }
             }
         }
     }
@@ -109,6 +134,70 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             case "report-victory":
                 handleReportVictory(session, data);
                 break;
+            case "convert-to-bot":
+                handleConvertToBot(session, data);
+                break;
+            case "global-chat":
+                handleGlobalChat(session, data);
+                break;
+            case "get-public-rooms":
+                send(session, "public-rooms-update", getPublicRoomsList());
+                break;
+        }
+    }
+
+    private void handleGlobalChat(WebSocketSession session, Map<String, Object> data) throws IOException {
+        String playerName = (String) data.getOrDefault("playerName", "Unknown");
+        String text = (String) data.getOrDefault("text", "");
+        if (text.isEmpty()) return;
+        
+        Map<String, Object> msg = new HashMap<>();
+        msg.put("playerName", playerName);
+        msg.put("text", text);
+        msg.put("timestamp", System.currentTimeMillis());
+        
+        String message = mapper.writeValueAsString(Map.of("type", "global-chat-message", "data", msg));
+        TextMessage textMessage = new TextMessage(message);
+        for (WebSocketSession s : sessions.values()) {
+            if (s.isOpen()) s.sendMessage(textMessage);
+        }
+    }
+
+    private List<Map<String, Object>> getPublicRoomsList() {
+        return rooms.values().stream()
+            .filter(r -> r.isPublic && !r.inGame && r.players.size() < 4)
+            .map(r -> {
+                Map<String, Object> map = new HashMap<>();
+                map.put("roomId", r.id);
+                map.put("hostName", r.hostName);
+                map.put("playerCount", r.players.size());
+                return map;
+            })
+            .collect(Collectors.toList());
+    }
+
+    private void broadcastPublicRooms() throws IOException {
+        List<Map<String, Object>> publicRooms = getPublicRoomsList();
+        String message = mapper.writeValueAsString(Map.of("type", "public-rooms-update", "data", publicRooms));
+        TextMessage textMessage = new TextMessage(message);
+        for (WebSocketSession s : sessions.values()) {
+            if (s.isOpen()) s.sendMessage(textMessage);
+        }
+    }
+
+    private void handleConvertToBot(WebSocketSession session, Map<String, Object> data) throws IOException {
+        String roomId = (String) data.get("roomId");
+        Integer cityId = (Integer) data.get("cityId");
+        
+        Room room = rooms.get(roomId);
+        if (room != null && room.inGame) {
+            for (Player p : room.players) {
+                if (p.cityId == cityId) {
+                    p.isBot = true;
+                    broadcast(room, "player-became-bot", Map.of("cityId", cityId));
+                    break;
+                }
+            }
         }
     }
 
@@ -120,6 +209,19 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         if (room != null && room.inGame) {
             room.inGame = false; // Prevent double reporting
             
+            // Remove disconnected players/bots so the room is clean for the next game
+            room.players.removeIf(p -> p.isBot);
+            
+            // Reset continent selection for remaining players
+            for (Player p : room.players) {
+                p.continentIndex = -1;
+            }
+
+            if (room.players.isEmpty()) {
+                rooms.remove(roomId);
+                return;
+            }
+            
             // Record win in DB
             Optional<User> userOpt = userRepository.findByUsername(winnerName);
             if (userOpt.isPresent()) {
@@ -130,6 +232,11 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             }
 
             broadcast(room, "game-over", Map.of("winnerName", winnerName));
+            broadcast(room, "room-update", room.players);
+            
+            if (room.isPublic) {
+                broadcastPublicRooms();
+            }
         }
     }
 
@@ -157,15 +264,28 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
     private void handleCreateRoom(WebSocketSession session, Map<String, Object> data) throws IOException {
         String playerName = (String) data.get("playerName");
+        String avatarBase64 = (String) data.get("avatarBase64");
+        
+        Object isPublicRaw = data.get("isPublic");
+        boolean isPublic = false;
+        if (isPublicRaw instanceof Boolean) {
+            isPublic = (Boolean) isPublicRaw;
+        } else if (isPublicRaw instanceof String) {
+            isPublic = Boolean.parseBoolean((String) isPublicRaw);
+        }
+        
         String roomId = generateRoomId();
         
         Room room = new Room();
         room.id = roomId;
+        room.isPublic = isPublic;
+        room.hostName = playerName;
         rooms.put(roomId, room);
 
         Player host = new Player();
         host.id = session.getId();
         host.name = playerName;
+        host.avatarBase64 = avatarBase64;
         host.cityId = 0;
         room.players.add(host);
         
@@ -173,40 +293,58 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
         send(session, "room-created", Map.of("success", true, "roomId", roomId, "cityId", 0));
         broadcast(room, "room-update", room.players);
+        
+        if (room.isPublic) {
+            broadcastPublicRooms();
+        }
     }
 
     private void handleJoinRoom(WebSocketSession session, Map<String, Object> data) throws IOException {
         String roomId = (String) data.get("roomId");
         String playerName = (String) data.get("playerName");
+        String avatarBase64 = (String) data.get("avatarBase64");
 
         if (roomId != null) roomId = roomId.toUpperCase();
 
         Room room = rooms.get(roomId);
         if (room == null) {
-            send(session, "join-error", Map.of("success", false, "error", "Room not found"));
+            send(session, "join-error", Map.of("success", false, "error", "Sala no encontrada"));
             return;
         }
 
         if (room.inGame) {
-            send(session, "join-error", Map.of("success", false, "error", "Game already started"));
+            send(session, "join-error", Map.of("success", false, "error", "La partida ya ha comenzado"));
             return;
         }
 
         if (room.players.size() >= 4) {
-             send(session, "join-error", Map.of("success", false, "error", "Room is full"));
+             send(session, "join-error", Map.of("success", false, "error", "La sala está llena"));
              return;
         }
 
         Player p = new Player();
         p.id = session.getId();
         p.name = playerName;
-        p.cityId = room.players.size();
+        p.avatarBase64 = avatarBase64;
+        
+        int maxCityId = -1;
+        for (Player existing : room.players) {
+            if (existing.cityId > maxCityId) {
+                maxCityId = existing.cityId;
+            }
+        }
+        p.cityId = maxCityId + 1;
+        
         room.players.add(p);
         
         playerRooms.put(session.getId(), room);
 
         send(session, "room-joined", Map.of("success", true, "roomId", roomId, "cityId", p.cityId));
         broadcast(room, "room-update", room.players);
+        
+        if (room.isPublic) {
+            broadcastPublicRooms();
+        }
     }
 
     private void handleStartGame(WebSocketSession session, Map<String, Object> data) throws IOException {
@@ -214,7 +352,16 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         Room room = rooms.get(roomId);
         if (room != null && !room.inGame) {
             room.inGame = true;
+            room.turnCount = 0;
+            room.currentPlayerIndex = 0;
+            // Set host (first player) as current player
+            if (!room.players.isEmpty()) {
+                room.currentPlayerId = room.players.get(0).cityId;
+            }
             broadcast(room, "game-started", Map.of("players", room.players));
+            if (room.isPublic) {
+                broadcastPublicRooms();
+            }
         }
     }
 
@@ -235,7 +382,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
             Map<String, Object> mutableData = new HashMap<>(data);
             mutableData.put("timestamp", System.currentTimeMillis());
             // Move probabilistic decision to server for synchronization
-            mutableData.put("hitSuccess", random.nextDouble() < 0.5);
+            mutableData.put("hitSuccess", true);
             broadcast(room, "defense-launched", mutableData);
         }
     }
@@ -245,6 +392,13 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
         Room room = rooms.get(roomId);
         if (room != null) {
             room.turnCount++;
+            
+            Integer nextIdx = (Integer) data.get("nextPlayerIndex");
+            Integer nextCityId = (Integer) data.get("nextCityId");
+            
+            if (nextIdx != null) room.currentPlayerIndex = nextIdx;
+            if (nextCityId != null) room.currentPlayerId = nextCityId;
+            
             broadcast(room, "turn-advanced", data);
 
             // Trigger roulette every 4 turns

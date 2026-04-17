@@ -12,10 +12,10 @@ export class GameService {
   private canvasHeight = 0;
 
   readonly countryLocations = [
-    { name: 'N. America', x: 260, y: 280, color: '#00e5ff', accent: '#00b8d4' },
-    { name: 'Eurasia', x: 880, y: 200, color: '#ff4081', accent: '#f50057' },
-    { name: 'S. America', x: 380, y: 580, color: '#76ff03', accent: '#64dd17' },
-    { name: 'Africa', x: 670, y: 600, color: '#ffab40', accent: '#ff9100' }
+    { name: 'Norteamérica', x: 260, y: 190, color: '#00e5ff', accent: '#00b8d4' },
+    { name: 'Eurasia', x: 860, y: 180, color: '#ff4081', accent: '#f50057' },
+    { name: 'Sudamérica', x: 380, y: 500, color: '#76ff03', accent: '#64dd17' },
+    { name: 'África', x: 650, y: 420, color: '#ffab40', accent: '#ff9100' }
   ];
 
   initGame(canvasWidth: number, canvasHeight: number, players: any[], currentUserStats: User | null): GameState {
@@ -63,7 +63,7 @@ export class GameService {
       }
 
       cities.push({
-        id: i,
+        id: (p.cityId !== undefined && p.cityId !== null) ? p.cityId : i,
         name: loc.name,
         x: loc.x,
         y: loc.y,
@@ -134,8 +134,10 @@ export class GameService {
   }
 
   launchMissile(state: GameState, fromCityId: number, targetX: number, targetY: number, elapsedMs: number = 0): Missile | null {
-    const city = state.cities[fromCityId];
-    if (city.ammo <= 0) return null;
+    const city = state.cities.find(c => c.id === fromCityId);
+    if (!city || city.ammo <= 0) return null;
+    
+    city.ammo -= 1;
     
     const hasHyper = city.activeSkills.includes('hyper-speed');
     const hasStealth = city.activeSkills.includes('stealth');
@@ -169,9 +171,9 @@ export class GameService {
     state.missiles.push(missile);
 
     if (city.activeSkills.includes('double-shot')) {
-      this.launchMissile(state, fromCityId, targetX + 40, targetY, elapsedMs);
       city.statusEffects = city.statusEffects.filter(e => e.type !== 'double-shot');
       city.activeSkills = city.statusEffects.map(e => e.type);
+      this.launchMissile(state, fromCityId, targetX + 40, targetY, elapsedMs);
     }
 
     return missile;
@@ -205,8 +207,8 @@ export class GameService {
   }
 
   launchDefensiveMissile(state: GameState, fromCityId: number, targetMissileId: number, hitSuccess: boolean = true, elapsedMs: number = 0): Missile | null {
-    const city = state.cities[fromCityId];
-    if (city.ammo < 1) return null;
+    const city = state.cities.find(c => c.id === fromCityId);
+    if (!city || city.ammo < 1) return null;
 
     city.ammo -= 1;
 
@@ -250,9 +252,9 @@ export class GameService {
     const dtFactor = deltaTime / 16.6; 
 
     for (const city of state.cities) {
-      if (city.isAlive && city.activeSkills.includes('auto-defense')) {
+      if (city.isAlive && city.activeSkills.includes('auto-defense') && !city.activeSkills.includes('no-defense')) {
         const incoming = state.missiles.find(m => 
-          m.active && !m.isDefensive && 
+          m.active && !m.isDefensive && !m.isStealth &&
           Math.hypot(m.currentX - city.x, m.currentY - city.y) < 300 &&
           !state.missiles.some(dm => dm.isDefensive && dm.targetMissileId === m.id)
         );
@@ -284,7 +286,7 @@ export class GameService {
               this.createExplosion(state, missile.currentX, missile.currentY, '#aaaaaa', true);
             }
           } else {
-            const step = 6 * dtFactor;
+            const step = 25 * dtFactor;
             missile.currentX += (dx / dist) * step;
             missile.currentY += (dy / dist) * step;
             missile.trail.push({ x: missile.currentX, y: missile.currentY, alpha: 1 });
@@ -452,14 +454,27 @@ export class GameService {
     return null;
   }
 
-  advanceTurn(state: GameState): void {
-    let next = (state.currentPlayerIndex + 1) % state.cities.length;
-    let attempts = 0;
-    while (attempts < state.cities.length) {
-      const city = state.cities[next];
-      if (city.isAlive && city.ammo > 0) break;
-      next = (next + 1) % state.cities.length;
-      attempts++;
+  advanceTurn(state: GameState, nextIndex?: number, nextCityId?: number): void {
+    let next: number;
+
+    if (nextCityId !== undefined && nextCityId !== null) {
+      const idx = state.cities.findIndex(c => c.id === nextCityId);
+      if (idx !== -1) {
+        next = idx;
+      } else {
+        next = nextIndex ?? ((state.currentPlayerIndex + 1) % state.cities.length);
+      }
+    } else if (nextIndex !== undefined) {
+      next = nextIndex;
+    } else {
+      next = (state.currentPlayerIndex + 1) % state.cities.length;
+      let attempts = 0;
+      while (attempts < state.cities.length) {
+        const city = state.cities[next];
+        if (city.isAlive && city.ammo > 0) break;
+        next = (next + 1) % state.cities.length;
+        attempts++;
+      }
     }
     
     state.currentPlayerIndex = next;
@@ -474,18 +489,18 @@ export class GameService {
   }
 
   applySkill(state: GameState, cityId: number, skillIndex: number): void {
-    const city = state.cities[cityId];
+    const city = state.cities.find(c => c.id === cityId);
     if (!city || !city.isAlive) return;
 
     switch (skillIndex) {
-      case 0: city.statusEffects.push({ type: 'auto-defense', turns: 2 }); break;
+      case 0: city.statusEffects.push({ type: 'auto-defense', turns: 3 }); break;
       case 1: city.health = Math.min(city.maxHealth, city.health + 20); city.ammo += 10; break;
-      case 2: city.statusEffects.push({ type: 'double-damage', turns: 1 }); break;
-      case 3: city.statusEffects.push({ type: 'stealth', turns: 1 }); break;
-      case 4: state.cities.forEach((c, idx) => { if (idx !== cityId) c.statusEffects.push({ type: 'no-defense', turns: 1 }); }); break;
-      case 5: state.cities.forEach((c, idx) => { if (idx !== cityId) { const theft = Math.min(c.ammo, 10); c.ammo -= theft; city.ammo += theft; } }); break;
-      case 6: city.statusEffects.push({ type: 'hyper-speed', turns: 1 }); break;
-      case 7: city.statusEffects.push({ type: 'double-shot', turns: 1 }); break;
+      case 2: city.statusEffects.push({ type: 'double-damage', turns: 2 }); break;
+      case 3: city.statusEffects.push({ type: 'stealth', turns: 2 }); break;
+      case 4: state.cities.forEach(c => { if (c.id !== cityId) c.statusEffects.push({ type: 'no-defense', turns: 2 }); }); break;
+      case 5: state.cities.forEach(c => { if (c.id !== cityId) { const theft = Math.min(c.ammo, 10); c.ammo -= theft; city.ammo += theft; } }); break;
+      case 6: city.statusEffects.push({ type: 'hyper-speed', turns: 2 }); break;
+      case 7: city.statusEffects.push({ type: 'double-shot', turns: 2 }); break;
     }
     city.activeSkills = city.statusEffects.map(e => e.type);
   }
@@ -495,11 +510,28 @@ export class GameService {
   }
 
   getIncomingMissiles(state: GameState, cityId: number): Missile[] {
-    const city = state.cities[cityId];
+    const city = state.cities.find(c => c.id === cityId);
+    if (!city) return [];
     return state.missiles.filter(m => {
       if (!m.active || m.isDefensive) return false;
       const dist = Math.abs(m.targetX - city.x);
       return dist < 100;
     });
+  }
+
+  simulateBotMove(state: GameState, botCityId: number): { x: number, y: number } | null {
+    const aliveEnemies = state.cities.filter(c => c.isAlive && c.id !== botCityId);
+    if (aliveEnemies.length === 0) return null;
+
+    // Pick random enemy
+    const target = aliveEnemies[Math.floor(Math.random() * aliveEnemies.length)];
+
+    // Introduce random dispersion so they don't perfectly hit the pixel (approx 50px radius)
+    const angle = Math.random() * Math.PI * 2;
+    const distance = Math.random() * 50;
+    let x = target.x + Math.cos(angle) * distance;
+    let y = target.y + Math.sin(angle) * distance;
+
+    return { x, y };
   }
 }

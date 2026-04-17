@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { Injectable, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 
 export interface RoomPlayer {
@@ -6,6 +6,8 @@ export interface RoomPlayer {
   name: string;
   cityId: number;
   continentIndex: number;
+  isBot?: boolean;
+  avatarBase64?: string;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -19,18 +21,41 @@ export class WebsocketService {
   turnAdvanced$ = new Subject<any>();
   skillRoulette$ = new Subject<any>();
   gameOver$ = new Subject<any>();
+  playerBecameBot$ = new Subject<{cityId: number}>();
 
   private createRoomResolve?: (res: any) => void;
   private joinRoomResolve?: (res: any) => void;
 
+  publicRooms = signal<any[]>([]);
+  globalChat = signal<any[]>([]);
+
+  disconnect() {
+    if (this.socket) {
+      this.socket.close();
+    }
+  }
+
   connect() {
     this.socket = new WebSocket('ws://localhost:8080/game');
+
+    this.socket.onclose = () => {
+      setTimeout(() => this.connect(), 2000); // Auto reconnect if backend restarts
+    };
 
     this.socket.onmessage = (event) => {
       const payload = JSON.parse(event.data);
       if (!payload.type) return;
 
       switch (payload.type) {
+        case 'public-rooms-update':
+          this.publicRooms.set(payload.data);
+          break;
+        case 'global-chat-message':
+          this.globalChat.update(chat => {
+            const newChat = [...chat, payload.data];
+            return newChat.length > 50 ? newChat.slice(-50) : newChat;
+          });
+          break;
         case 'room-created':
           if (this.createRoomResolve) {
             this.createRoomResolve(payload.data);
@@ -65,21 +90,32 @@ export class WebsocketService {
         case 'game-over':
           this.gameOver$.next(payload.data);
           break;
+        case 'player-became-bot':
+          this.playerBecameBot$.next(payload.data);
+          break;
       }
     };
   }
 
-  createRoom(playerName: string): Promise<any> {
+  requestPublicRooms() {
+    this.send('get-public-rooms', {});
+  }
+
+  sendGlobalChat(playerName: string, text: string) {
+    this.send('global-chat', { playerName, text });
+  }
+
+  createRoom(playerName: string, avatarBase64: string | undefined, isPublic: boolean = false): Promise<any> {
     return new Promise((resolve) => {
       this.createRoomResolve = resolve;
-      this.send('create-room', { playerName });
+      this.send('create-room', { playerName, avatarBase64, isPublic });
     });
   }
 
-  joinRoom(roomId: string, playerName: string): Promise<any> {
+  joinRoom(roomId: string, playerName: string, avatarBase64: string | undefined): Promise<any> {
     return new Promise((resolve) => {
       this.joinRoomResolve = resolve;
-      this.send('join-room', { roomId, playerName });
+      this.send('join-room', { roomId, playerName, avatarBase64 });
     });
   }
 
@@ -95,8 +131,8 @@ export class WebsocketService {
     this.send('launch-defense', { roomId, fromCityId, targetMissileId });
   }
 
-  advanceTurn(roomId: string, nextPlayerIndex: number) {
-    this.send('advance-turn', { roomId, nextPlayerIndex });
+  advanceTurn(roomId: string, nextPlayerIndex: number, nextCityId: number) {
+    this.send('advance-turn', { roomId, nextPlayerIndex, nextCityId });
   }
 
   chooseContinent(roomId: string, continentIndex: number) {
@@ -105,6 +141,10 @@ export class WebsocketService {
 
   reportVictory(roomId: string, winnerName: string) {
     this.send('report-victory', { roomId, winnerName });
+  }
+
+  convertToBot(roomId: string, cityId: number) {
+    this.send('convert-to-bot', { roomId, cityId });
   }
 
   private send(type: string, data: any) {

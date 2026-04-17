@@ -28,6 +28,8 @@ export interface City {
   continentIndex?: number;
   statusEffects: { type: string; turns: number }[];
   activeSkills: string[];
+  isBot?: boolean;
+  afkCount?: number;
 }
 
 export interface Missile {

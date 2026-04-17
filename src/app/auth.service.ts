@@ -1,10 +1,12 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, signal, computed } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 
 export interface User {
   id?: number;
   username: string;
+  displayName?: string;
+  avatarBase64?: string;
   wins: number;
   credits: number;
   healthLevel: number;
@@ -22,6 +24,11 @@ export class AuthService {
   public currentUser = signal<string | null>(null);
   public currentUserStats = signal<User | null>(null);
 
+  /** Nombre visible en toda la app: el displayName si está seteado, si no el username de login */
+  public displayName = computed(() => 
+    this.currentUserStats()?.displayName || this.currentUser() || ''
+  );
+
   constructor(private http: HttpClient) {}
 
   async login(username: string, password: string):Promise<{success: boolean, message: string}> {
@@ -34,7 +41,7 @@ export class AuthService {
       return { success: res.success, message: res.message };
     } catch (err: any) {
       console.error('Login error detail:', err);
-      return { success: false, message: err.error?.message || 'Login failed' };
+      return { success: false, message: err.error?.message || 'Error al iniciar sesión' };
     }
   }
 
@@ -48,7 +55,7 @@ export class AuthService {
       return { success: res.success, message: res.message };
     } catch (err: any) {
       console.error('Registration error detail:', err);
-      return { success: false, message: err.error?.message || 'Registration failed' };
+      return { success: false, message: err.error?.message || 'Error en el registro' };
     }
   }
   
@@ -68,8 +75,10 @@ export class AuthService {
 
   async recordWin(username: string) {
     try {
-      await firstValueFrom(this.http.post(`${this.apiUrl}/leaderboard/win`, { username }));
-      // Refresh local credits if possible, or just wait for next login
+      const res: any = await firstValueFrom(this.http.post(`${this.apiUrl}/leaderboard/win`, { username }));
+      if (res && res.username) {
+        this.currentUserStats.set(res);
+      }
     } catch (err) {
       console.warn("Could not record win", err);
     }
@@ -77,7 +86,10 @@ export class AuthService {
 
   async recordPayout(username: string, buildingsDestroyed: number) {
     try {
-      await firstValueFrom(this.http.post(`${this.apiUrl}/leaderboard/payout`, { username, buildingsDestroyed }));
+      const res: any = await firstValueFrom(this.http.post(`${this.apiUrl}/leaderboard/payout`, { username, buildingsDestroyed }));
+      if (res && res.username) {
+        this.currentUserStats.set(res);
+      }
     } catch (err) {
       console.warn("Could not record payout", err);
     }
@@ -98,7 +110,7 @@ export class AuthService {
       }
       return res;
     } catch (err: any) {
-      return { success: false, message: err.error?.message || 'Upgrade failed' };
+      return { success: false, message: err.error?.message || 'Fallo en la mejora' };
     }
   }
 
@@ -115,7 +127,35 @@ export class AuthService {
       }
       return res;
     } catch (err: any) {
-      return { success: false, message: err.error?.message || 'Purchase failed' };
+      return { success: false, message: err.error?.message || 'Fallo en la compra' };
+    }
+  }
+
+  async refreshUserStats(username: string): Promise<void> {
+    try {
+      const res: any = await firstValueFrom(this.http.get(`${this.apiUrl}/auth/stats/${username}`));
+      if (res && res.username) {
+        this.currentUserStats.set(res);
+      }
+    } catch (err) {
+      console.warn("Could not refresh user stats", err);
+    }
+  }
+
+  async updateProfile(username: string, displayName: string, avatarBase64?: string): Promise<{success: boolean, message: string}> {
+    try {
+      const res: any = await firstValueFrom(this.http.post(`${this.apiUrl}/auth/update-profile`, { 
+        username, 
+        displayName, 
+        avatarBase64 
+      }));
+      if (res.success) {
+        this.currentUserStats.set(res);
+      }
+      return { success: res.success, message: res.message };
+    } catch (err: any) {
+      console.error('Update profile error:', err);
+      return { success: false, message: err.error?.message || 'Error al actualizar el perfil' };
     }
   }
 }
