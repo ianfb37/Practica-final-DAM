@@ -33,6 +33,4 @@ ng build
 
 El backend Java se encuentra en `backend-java/` y debe ejecutarse por separado para las funciones que dependen del servidor.
 
-## Autor
 
-Ian Fuentes Bastida — [GitHub](https://github.com/ianfb37) · [LinkedIn](https://www.linkedin.com/in/ian-fuentes-bastida-b68757349/)
