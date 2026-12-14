@@ -1,59 +1,38 @@
-# Prueba
+# Práctica final DAM — Videojuego multijugador por turnos
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 20.3.2.
+Proyecto final de Desarrollo de Aplicaciones Multiplataforma (DAM): videojuego multijugador por turnos con mapa mundial interactivo y combate mediante lanzamiento estratégico de misiles.
 
-## Development server
+## Tecnologías
 
-To start a local development server, run:
+- Angular y TypeScript en el cliente.
+- Java con Spring Boot en el backend (`backend-java/`).
+- HTML y CSS para la interfaz.
+
+## Estructura del repositorio
+
+- `src/`: código del cliente Angular.
+- `backend-java/`: código del servidor Java.
+- `desktop/` y `mobile/`: carpetas del proyecto para las versiones de escritorio y móvil.
+- `public/`: recursos públicos de la aplicación.
+- `angular.json` y `package.json`: configuración del proyecto Angular y de sus dependencias.
+
+## Ejecución en local
+
+Instala las dependencias del cliente y arranca el servidor de desarrollo de Angular:
 
 ```bash
+npm install
 ng serve
 ```
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
-
-## Code scaffolding
-
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
-
-```bash
-ng generate component component-name
-```
-
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
-
-```bash
-ng generate --help
-```
-
-## Building
-
-To build the project run:
+Después abre `http://localhost:4200/` en el navegador. Para compilar el cliente:
 
 ```bash
 ng build
 ```
 
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
+El backend Java se encuentra en `backend-java/` y debe ejecutarse por separado para las funciones que dependen del servidor.
 
-## Running unit tests
+## Autor
 
-To execute unit tests with the [Karma](https://karma-runner.github.io) test runner, use the following command:
-
-```bash
-ng test
-```
-
-## Running end-to-end tests
-
-For end-to-end (e2e) testing, run:
-
-```bash
-ng e2e
-```
-
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
-
-## Additional Resources
-
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
+Ian Fuentes Bastida — [GitHub](https://github.com/ianfb37) · [LinkedIn](https://www.linkedin.com/in/ian-fuentes-bastida-b68757349/)
